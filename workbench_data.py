@@ -66,6 +66,11 @@ def at_hour(pickup):
 
 
 COMPARISONS = ('portfolio16', 'original09', 'fcfs')
+FLOOR_SLOT_UNITS = 30_000  # 3 m³ per illustrative floor position.
+
+
+def floor_slots(units):
+    return (units + FLOOR_SLOT_UNITS - 1) // FLOOR_SLOT_UNITS
 
 
 class Results:
@@ -140,22 +145,52 @@ class Results:
                         supply=float(r['现货方量']), due=int(r['本轮到期提单数']), examined=len(json.loads(r['候选评分'])))
         self.options = []
         self.inventory = {}
+        self.campus = {}
         balances = defaultdict(Counter)
         for hour, warehouse in sorted(self.rows.keys() | self.arrivals.keys()):
             rows = self.rows.get((hour, warehouse), ())
             arrivals = self.arrivals.get((hour, warehouse), {})
             balance = balances[warehouse]
             balance.update(arrivals)
-            for _, channel, _, produced, _, amount in rows:
+            volume_by_ticket = Counter()
+            pickup_times = {}
+            available = sum(balance.values())
+            for ticket, channel, _, produced, pickup, amount in rows:
                 balance[self.lots[channel, warehouse, produced]['grade']] -= amount
+                volume_by_ticket[ticket] += amount
+                pickup_times[ticket] = pickup
             hours, closing = self.inventory.setdefault(warehouse, ([], []))
             hours.append(hour)
             closing.append(tuple(balance[grade] for grade in range(len(GRADES))))
-            self.options.append(dict(hour=hour, warehouse=warehouse, count=len({r[0] for r in rows}),
-                                     arrivals=sum(arrivals.values()), swaps=len(self.trades.get((hour, warehouse), ()))))
+            storage = [floor_slots(amount) for amount in closing[-1]]
+            departures = defaultdict(lambda: [0, 0])
+            for ticket, amount in volume_by_ticket.items():
+                pickup = pickup_times[ticket]
+                minute = int(pickup[14:16]) * 60 + int(pickup[17:19])
+                departures[minute][0] += floor_slots(amount)
+                departures[minute][1] += amount
+            staging = sum(slots for slots, _ in departures.values())
+            quantity = sum(volume_by_ticket.values())
+            self.options.append(dict(hour=hour, warehouse=warehouse, count=len(volume_by_ticket),
+                                     arrivals=sum(arrivals.values()), swaps=len(self.trades.get((hour, warehouse), ())),
+                                     storage=storage, staging=staging, volume=available,
+                                     closing=sum(balance.values()), departures=sorted(departures.items())))
+            profile = self.campus.setdefault(warehouse, dict(warehouse=warehouse, stockSlots=0,
+                stagingSlots=0, maxTickets=0, peakStock=0, peakStaging=0))
+            profile['stockSlots'] = max(profile['stockSlots'], sum(storage))
+            profile['stagingSlots'] = max(profile['stagingSlots'], staging)
+            profile['maxTickets'] = max(profile['maxTickets'], len(volume_by_ticket))
+            profile['peakStock'] = max(profile['peakStock'], available)
+            profile['peakStaging'] = max(profile['peakStaging'], quantity)
         preferred = ('2026-10-07 00:00','475')
         self.default = (dict(hour=preferred[0],warehouse=preferred[1]) if preferred in self.trades
                         else next((r for r in self.options if r['swaps']), next(iter(self.options), {})))
+
+    def layout(self):
+        return dict(options=self.options, default=self.default,
+                    warehouses=sorted(self.campus, key=int),
+                    campus=dict(slotM3=FLOOR_SLOT_UNITS / 10_000,
+                                warehouses=sorted(self.campus.values(), key=lambda p: int(p['warehouse']))))
 
     def stock_at(self, hour, warehouse):
         hours, closing = self.inventory.get(warehouse, ((), ()))

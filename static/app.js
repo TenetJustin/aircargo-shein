@@ -12,9 +12,10 @@ const dollars = n => n.toLocaleString('zh-CN',{style:'currency',currency:'CNY'})
 const grade = grades.map(item=>item.name);
 const labels = {after:'推荐 · 同轮货批互换',before:'基准 · 保留互换前',compare:'同一轮前后对比'};
 const model={run:null,index:null,scene:null,selected:null,view:'after',node:'swap',query:'',choice:'after',
-  kind:'yard',method:'portfolio16',comparison:null,compareIndex:null,pending:false,playing:false};
+  kind:'campus',method:'portfolio16',comparison:null,compareIndex:null,pending:false,playing:false};
 let interval, roundRequest=0, compareRequest=0, toastTimer, replayFrame=0, replayProgress=1;
-const yard=buildYard($('scene-model'),selectBill);
+const yard=buildYard($('scene-model'),selectBill,openWarehouse);
+let campusFrames=new Map(), campusFrame={};
 const workspace=document.querySelector('.workspace');
 const emptyPlan={bills:[],quantity:0,full:0,cap:0,match:0,primary:0};
 
@@ -33,14 +34,14 @@ function status(){
     solving:'正在逐小时回放货好和提货，计算推荐方案。',
     auditing:'配载已完成，正在用原始 Excel 独立核验。',
     failed:'计算未通过。'+(run?.error?' '+run.error:''),
-    solved:run?.demo?'合成样例 · 已独立核验':'导入数据 · 已独立核验'
+    solved:run?.demo?'合成样例 · 已独立核验':run?.case?'赛方原题 · 已独立核验':'导入数据 · 已独立核验'
   };
   bar.dataset.state=run?.status||'loading';
   const m=run?.metrics;
-  bar.lastElementChild.textContent=(model.pending?'正在读取对照方案…':parts[run?.status]||'正在读取工作区…')+
+  bar.lastElementChild.textContent=(model.pending?'正在读取对照方案…':parts[run?.status]||'待导入赛方数据')+
     (m?' · '+m.full.toLocaleString()+'/'+m.tickets.toLocaleString()+' 张满配':'');
   $('open-metrics').disabled=!m;
-  $('mode-tag').innerHTML='<i></i>'+(!run?'正在载入':run.demo?'样例回放':'导入回放');
+  $('mode-tag').innerHTML='<i></i>'+(!run?'正在载入':run.demo?'样例回放':run.case?'赛方原题':'导入回放');
   btn.hidden=!run||run.demo||run.status==='solved';
   btn.disabled=!['imported','failed'].includes(run?.status);
   btn.textContent=run?.status==='failed'?'重试配载':btn.disabled?'计算中…':'运行配载';
@@ -62,17 +63,44 @@ function refreshOptions(warehouse,hour){
   const items=scopeOptions();
   const warehouses=[...new Set(items.map(r=>r.warehouse))].sort((a,b)=>a.localeCompare(b,'zh-CN',{numeric:true}));
   chooseOptions($('warehouse'),warehouses,warehouse,w=>w+' 子仓');
-  const hours=items.filter(r=>r.warehouse===$('warehouse').value);
-  const target=hours.some(r=>r.hour===hour)?hour:hours[0]?.hour;
-  const labels=new Map(hours.map(r=>[r.hour,r.count?r.hour:r.hour+' · 货好']));
-  chooseOptions($('hour'),hours.map(r=>r.hour),target,h=>labels.get(h));
+  const selectedWarehouse=$('warehouse').value;
+  const hours=new Map();
+  for(const r of items){
+    if(model.kind==='campus'||r.warehouse===selectedWarehouse)hours.set(r.hour,r.count?r.hour:r.hour+' · 货好');
+  }
+  if(hour&&!hours.has(hour)&&items.some(r=>r.hour===hour))hours.set(hour,hour);
+  const keys=[...hours.keys()].sort();
+  chooseOptions($('hour'),keys,hour,h=>model.kind==='campus'?h:hours.get(h));
   timeline();
+}
+
+function makeCampusFrames(index){
+  const frames=new Map();
+  for(const slot of index.options){
+    if(!frames.has(slot.hour))frames.set(slot.hour,[]);
+    frames.get(slot.hour).push(slot);
+  }
+  const active={};
+  for(const [hour,events] of [...frames].sort(([a],[b])=>a.localeCompare(b))){
+    for(const slot of events)active[slot.warehouse]=slot;
+    frames.set(hour,Object.fromEntries(Object.entries(active).map(([warehouse,slot])=>{
+      if(slot.hour===hour)return [warehouse,slot];
+      return [warehouse,{storage:slot.storage,staging:0,volume:slot.closing,departures:[]}];
+    })));
+  }
+  return frames;
 }
 
 function setWarehouse(value){
   stopPlayback();
   refreshOptions(value,model.scene?.hour);
   loadRound();
+}
+
+function openWarehouse(value){
+  if(!$('warehouse').querySelector('option[value="'+value+'"]'))return;
+  model.kind='yard';
+  setWarehouse(value);
 }
 
 async function loadComparison(){
@@ -119,6 +147,7 @@ async function loadRound(){
     const result=await request(runUrl()+'/round?'+params);
     if(i!==roundRequest || active!==model.run.id)return;
     model.scene=result;
+    campusFrame=campusFrames.get(result.hour)||{};
     $('ticket-list').scrollTop=0;
     model.comparison=null;
     model.pending=false;
@@ -126,7 +155,7 @@ async function loadRound(){
     model.choice=result.decision?.version==='before'?'before':'after';
     if(!result.before && model.view==='before')model.view='after';
     model.node=result.trades.length?'swap':'round';
-    replayProgress=model.kind==='replay'?0:1;
+    replayProgress=['replay','campus'].includes(model.kind)?0:1;
     if(model.view==='compare')await loadComparison();
     if(i!==roundRequest)return;
     if(!model.selected)model.selected=model.comparison?.plan.bills[0]?.id||null;
@@ -142,13 +171,15 @@ async function loadWorkspace(run){
   stopPlayback();
   ++roundRequest;
   ++compareRequest;
-  Object.assign(model,{run,index:null,scene:null,selected:null,view:'after',kind:'yard',comparison:null,compareIndex:null,pending:false});
+  campusFrames=new Map();campusFrame={};
+  Object.assign(model,{run,index:null,scene:null,selected:null,view:'after',kind:'campus',comparison:null,compareIndex:null,pending:false});
   localStorage.setItem('cargo-workbench-run',run.id);
   status();render();
   if(run.status==='solved'){
     const data=await request(runUrl()+'/rounds');
     if(run.id!==model.run.id)return;
     model.index=data;
+    campusFrames=makeCampusFrames(data);
     const initial=data.options.find(slot=>slot.hour===data.default.hour&&slot.warehouse===data.default.warehouse&&slot.count)
       ||data.options.find(slot=>slot.count)||data.default;
     refreshOptions(initial.warehouse,initial.hour);
@@ -186,6 +217,11 @@ function scopedBills(){
 async function pickView(view){
   if(!model.scene || (view==='before'&&!model.scene.before))return;
   stopPlayback();
+  const map=model.kind==='campus';
+  if(map){
+    model.kind='yard';
+    refreshOptions(model.scene.warehouse,model.scene.hour);
+  }
   model.view=view;
   if(view==='before'||view==='after'){
     model.choice=view;
@@ -266,6 +302,24 @@ function drawReplayClock(){
   const seconds=frameTime(replayProgress);
   const stamp=r?eventClock(r.hour,model.kind==='yard'?0:seconds):'—';
   if(output.value!==stamp)output.value=stamp;
+  if(model.kind==='campus'){
+    const profiles=model.index?.campus?.warehouses||[];
+    let storage=0,stage=0,storageLimit=0,stageLimit=0;
+    for(const profile of profiles){
+      const state=campusFrame[profile.warehouse];
+      const departed=(state?.departures||[]).filter(([time])=>seconds>=time);
+      const atStorage=(state?.storage||[]).reduce((sum,n)=>sum+n,0);
+      const atStage=(state?.staging||0)-departed.reduce((sum,[,[slots]])=>sum+slots,0);
+      storage+=atStorage;stage+=atStage;
+      storageLimit+=profile.stockSlots;stageLimit+=profile.stagingSlots;
+      const occupancy=document.querySelector('[data-yard="'+profile.warehouse+'"] span');
+      const text='存货 '+atStorage+'/'+profile.stockSlots+' 位 · 集货 '+atStage+'/'+profile.stagingSlots+' 位';
+      if(occupancy&&occupancy.textContent!==text)occupancy.textContent=text;
+    }
+    const load=$('campus-load');
+    if(load)load.textContent='存货 '+storage+' / '+storageLimit+' 位 · 集货 '+stage+' / '+stageLimit+' 位';
+    return;
+  }
   if(!replayLedger.length)return;
   const replay=model.kind==='replay';
   const quantities=replayLedger.map(({stock,events,planned})=>replay?inventoryAt(stock,events,seconds):planned);
@@ -279,6 +333,20 @@ function drawReplayClock(){
     const text=quantities.map(amounts=>shortVolume(amounts[grade])).join(' / ')+' m³';
     if(element.textContent!==text)element.textContent=text;
   }
+}
+
+function drawCampus(){
+  const campus=model.index?.campus, profiles=campus?.warehouses||[];
+  $('ticket-count').textContent=profiles.length||'—';
+  $('list-note').textContent='点击子仓进入本轮明细';
+  $('ticket-list').innerHTML=profiles.map(profile=>{
+    const id=profile.warehouse,state=campusFrame[id];
+    const storage=(state?.storage||[]).reduce((sum,slots)=>sum+slots,0);
+    const staging=state?.staging||0;
+    return '<button class="ticket-item campus-card" type="button" data-yard="'+esc(id)+'" aria-current="'+
+      (id===model.scene?.warehouse)+'"><strong>子仓 '+esc(id)+'</strong><span>存货 '+storage+'/'+profile.stockSlots+
+      ' 位 · 集货 '+staging+'/'+profile.stagingSlots+' 位</span></button>';
+  }).join('');
 }
 
 function drawTickets(plan){
@@ -296,7 +364,7 @@ function drawTickets(plan){
       '</span><span class="ticket-port">'+esc(b.port)+'</span><span class="ticket-volume'+(b.shortfall?' partial':'')+'">'+volume(b.allocated,2)+
       ' 方<span class="volume-bar"><i style="width:'+width+'%"></i></span>'+ (only||(b.shortfall?'部分':'满配'))+'</span></button>';
   }).join('') || '<p class="summary-note">'+(plan?'没有匹配的提单':'求解完成后显示本轮提单')+'</p>';
-  $('list-note').textContent=all.length>8?'3D 显示最多 8 票，包含所选提单':'点击提单定位对应集货位';
+  $('list-note').textContent='点击提单定位对应集货位';
 }
 
 function drawFacts(plan){
@@ -433,7 +501,11 @@ function viewLabels(r,plan,other){
 
 function render(){
   const r=model.scene,plan=currentPlan(),other=model.view==='compare'?model.comparison?.plan:null;
-  drawTickets(plan);drawFacts(plan);drawInsight();drawDecision();timeline();viewLabels(r,plan,other);
+  const map=model.kind==='campus';
+  $('left-title').textContent=map?'厂区子仓':'本轮提单';
+  $('ticket-filter').hidden=map;
+  if(map)drawCampus();else drawTickets(plan);
+  drawFacts(plan);drawInsight();drawDecision();timeline();viewLabels(map?null:r,plan,other);
   $('scene-empty').hidden=!!r;
   $('method-label').hidden=model.view!=='compare';
   $('method-label').querySelector('[value=before]').disabled=!r?.before;
@@ -454,13 +526,12 @@ function render(){
   $('scene-key').setAttribute('aria-label',legend+'方量');
   $('scene-key').innerHTML=r?'<span class="stock-legend-title">'+legend+(other?'（推荐 / 对照）':'')+'</span>'+
     (model.kind==='replay'?'<span id="staging-volume"></span>':'')+grades.map(g=>'<span style="--cargo:'+g.color+'"><i></i>'+g.name+' <small></small></span>').join(''):'';
+  if(map&&r)$('scene-key').innerHTML='<span class="stock-legend-title" id="campus-load"></span><span>每个示意位 '+model.index.campus.slotM3+' m³</span>';
   drawReplayClock();
   if($('metrics-dialog').open)drawMetrics();
-  workspace.dataset.compare=String(model.view==='compare');
+  workspace.dataset.compare=String(!map&&model.view==='compare');
   const bills=scopedBills();
-  const visible=bills.slice(0,8);
-  const chosen=bills.find(b=>b.id===model.selected);
-  if(chosen&&!visible.some(b=>b.id===chosen.id))visible[7]=chosen;
+  const visible=map?[]:bills;
   const align=p=>visible.map(ref=>p?.bills.find(b=>b.id===ref.id)||{...ref,allocated:0,shortfall:ref.cap,lines:[],absent:true});
   const swaps=r?.trades||[];
   const changesAfter=new Map(),changesBefore=new Map();
@@ -471,13 +542,15 @@ function render(){
     changesAfter.set(t.first,changesBefore.get(t.second));
     changesAfter.set(t.second,changesBefore.get(t.first));
   }
-  yard.update({left:align(plan),right:other?align(other):[],compare:model.view==='compare',selected:model.selected,
+  yard.update({left:align(plan),right:other?align(other):[],compare:!map&&model.view==='compare',selected:model.selected,
+    campus:model.index?.campus,campusState:campusFrame,warehouse:r?.warehouse,
     kind:model.kind,ledgers:replayLedger,progress:replayProgress,
     changesLeft:model.view==='before'?changesBefore:changesAfter,
     changesRight:model.method==='before'?changesBefore:null});
   const mode=$('scene-model').querySelector('canvas')?.dataset.mode;
   document.querySelector('.camera-group').hidden=mode==='2d';
   const descriptions={
+    campus:'厂区平面与货位容量为示意 · 点击子仓查看逐批货物',
     yard:'按提单显示计划配货 · 集货布位示意',
     replay:'集货位存放 → 叉车提货 · 布位与搬运示意',
     capacity:'按提单计划方数显示 · 舱容示意'
@@ -517,6 +590,7 @@ async function decide(version,reason=''){
 }
 
 $('open-metrics').addEventListener('click',()=>{drawMetrics();$('metrics-dialog').showModal();});
+$('start-import').addEventListener('click',()=>$('import-dialog').showModal());
 $('open-import').addEventListener('click',()=>$('import-dialog').showModal());
 $('close-import').addEventListener('click',()=>$('import-dialog').close());
 $('import-form').addEventListener('submit',async event=>{
@@ -569,10 +643,16 @@ $('compare-method').addEventListener('change',async event=>{
   await loadComparison();
 });
 for(const b of document.querySelectorAll('[data-scene]')) b.addEventListener('click',()=>{
-  if(model.kind===b.dataset.scene)return;
+  if(model.kind===b.dataset.scene||!model.scene)return;
   stopPlayback();
   model.kind=b.dataset.scene;
-  replayProgress=model.kind==='replay'?0:1;
+  if(model.kind==='campus'){
+    ++compareRequest;
+    Object.assign(model,{view:'after',compareIndex:null,comparison:null,pending:false});
+    status();
+  }
+  replayProgress=['replay','campus'].includes(model.kind)?0:1;
+  refreshOptions(model.scene.warehouse,model.scene.hour);
   render();
   yard.camera('iso');
 });
@@ -597,7 +677,10 @@ setDock('right',false);
 if(matchMedia('(max-width: 910px)').matches)setDock('left',false);
 $('scene-model').addEventListener('yard-mode',render);
 $('search').addEventListener('input',event=>{model.query=event.target.value;drawTickets(currentPlan());});
-$('ticket-list').addEventListener('click',event=>{const el=event.target.closest('[data-bill]');if(el)selectBill(el.dataset.bill);});
+$('ticket-list').addEventListener('click',event=>{const el=event.target.closest('[data-bill]');
+  const shed=event.target.closest('[data-yard]');
+  if(el)selectBill(el.dataset.bill);
+  if(shed)openWarehouse(shed.dataset.yard);});
 for(const b of document.querySelectorAll('[data-view]'))b.addEventListener('click',()=>pickView(b.dataset.view));
 for(const b of document.querySelectorAll('[data-camera]'))b.addEventListener('click',()=>yard.camera(b.dataset.camera));
 for(const b of document.querySelectorAll('[data-node]'))b.addEventListener('click',()=>{model.node=b.dataset.node;drawInsight();});
@@ -614,7 +697,10 @@ async function start(){
   try{
     const old=localStorage.getItem('cargo-workbench-run');
     const restored=old?await request('/api/runs/'+old).catch(()=>null):null;
-    await loadWorkspace(restored||await request('/api/demo',{method:'POST'}));
+    const official=await request('/api/case');
+    if(official)await loadWorkspace(official);
+    else if(restored&&!restored.demo)await loadWorkspace(restored);
+    else{status();render();}
   }catch(error){model.run=null;render();$('statusbar').dataset.state='failed';$('statusbar').lastElementChild.textContent=error.message;}
 }
 start();

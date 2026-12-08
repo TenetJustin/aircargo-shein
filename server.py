@@ -78,6 +78,17 @@ def make_run(files, demo=False):
     return p, state_at(p)
 
 
+@app.get('/api/case')
+def ready_case():
+    run_id = os.environ.get('F3_DEFAULT_RUN')
+    if not run_id:
+        return None
+    state = state_at(folder(run_id))
+    if state['status'] != 'solved' or state['demo']:
+        raise HTTPException(503, '赛方原题工作区尚未就绪')
+    return state
+
+
 @app.post('/api/demo')
 def demo_run():
     if not (DEMO / 'verification.json').is_file():
@@ -177,7 +188,7 @@ def source(run_id):
 @app.get('/api/runs/{run_id}/rounds')
 def rounds(run_id: str):
     _,_,data = source(run_id)
-    return dict(options=data.options, default=data.default, warehouses=sorted({r['warehouse'] for r in data.options}))
+    return data.layout()
 
 
 @app.get('/api/runs/{run_id}/round')

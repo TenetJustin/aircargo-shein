@@ -1,11 +1,25 @@
 import * as THREE from 'three';
 import { OrbitControls } from './vendor/OrbitControls.js';
 import {grades,byGrade,shortVolume} from './cargo.js';
+import {buildCampus,campusSites,paintCampus} from './campus.js';
 import {TRANSIT_SECONDS,eventSeconds,frameTime,inventoryAt,stagedAt} from './replay.js';
 
 const P = {slab:0xcdd2ce, curb:0x8e9b9e, concrete:0xe0e4e1, steel:0x657b81,
   beam:0x465762, strip:0xe4af52, wood:0x987552, crate:0xba936d, active:0x507fa9, swap:0xe7a342, peer:0x54b1a7};
 const bays = [[-7.25,-2.35],[-2.65,-2.35],[1.95,-2.35],[6.55,-2.35],[-7.25,3.15],[-2.65,3.15],[1.95,3.15],[6.55,3.15]];
+
+function yardBays(count){
+  if(count<=bays.length)return bays.slice(0,count).map(([x,z])=>({x,z,scale:1}));
+  const cols=Math.max(5,Math.min(8,Math.ceil(Math.sqrt(count*1.45))));
+  const rows=Math.ceil(count/cols), rear=Math.ceil(rows/2), front=rows-rear;
+  const scale=Math.min(.88,19.8/cols/4.6,4.6/Math.max(rear,front)/3.4);
+  return Array.from({length:count},(_,i)=>{
+    const row=Math.floor(i/cols);
+    const x=(i%cols-(cols-1)/2)*19.8/cols;
+    const z=row<rear?-5.1+(row+.5)*4.6/rear:1.45+(row-rear+.5)*4.9/front;
+    return {x,z,scale};
+  });
+}
 const place = (number) => String(number+1).padStart(2,'0');
 const parcelColor = (trade) => trade?.tone==='peer' ? P.peer : P.swap;
 
@@ -83,18 +97,19 @@ function stagingPallets(groups){
   return stacks.flatMap(({entry,count})=>Array.from({length:count},(_,i)=>({entry,label:i===0})));
 }
 
-export function buildYard(element, onSelect) {
-  try { return new Yard(element,onSelect); }
+export function buildYard(element, onSelect, onWarehouse) {
+  try { return new Yard(element,onSelect,onWarehouse); }
   catch (error) {
     console.info('正在使用集货区平面视图', error.message);
-    return new PlanView(element,onSelect);
+    return new PlanView(element,onSelect,onWarehouse);
   }
 }
 
 class Yard {
-  constructor(element, onSelect) {
+  constructor(element, onSelect, onWarehouse) {
     this.root = element;
     this.onSelect = onSelect;
+    this.onWarehouse=onWarehouse;
     this.renderer = new THREE.WebGLRenderer({antialias:true, alpha:false});
     this.renderer.setPixelRatio(Math.min(1.6,window.devicePixelRatio));
     this.renderer.shadowMap.enabled = true;
@@ -104,7 +119,7 @@ class Yard {
     this.renderer.domElement.setAttribute('aria-label','可旋转的三维集货区');
     this.renderer.domElement.dataset.mode='3d';
     this.root.replaceChildren(this.renderer.domElement);
-    this.main = new THREE.OrthographicCamera(-16,16,12,-12,.1,160);
+    this.main = new THREE.OrthographicCamera(-16,16,12,-12,.1,550);
     this.alt = this.main.clone();
     this.controls = new OrbitControls(this.main,this.renderer.domElement);
     this.controls.enablePan=true;
@@ -120,7 +135,7 @@ class Yard {
       event.preventDefault();
       this.controls.dispose();
       this.observer.disconnect();
-      this.recovered = new PlanView(this.root,this.onSelect);
+      this.recovered = new PlanView(this.root,this.onSelect,this.onWarehouse);
       if (this.state) this.recovered.update(this.state);
       this.root.dispatchEvent(new Event('yard-mode'));
     });
@@ -161,7 +176,9 @@ class Yard {
 
   camera(type){
     if(this.recovered){this.recovered.camera(type);return;}
-    if(type==='top')this.main.position.set(.01,34,.01);
+    const campus=this.state?.kind==='campus';
+    if(type==='top')this.main.position.set(.01,campus?230:34,.01);
+    else if(campus)this.main.position.set(95,170,162);
     else this.main.position.set(19,20,22);
     this.controls.target.set(0,.1,0);
     this.main.zoom=1;
@@ -190,8 +207,9 @@ class Yard {
     const left=split ? Math.floor(w/2) : w;
     const first=scopeRect(this.root,w,h,0,split);
     const second=split?scopeRect(this.root,w,h,1,true):first;
-    const sceneWidth=this.state?.kind==='capacity'?22:28.2;
-    const sceneHeight=this.state?.kind==='capacity'?12.5:16.8;
+    const campus=!!this.campus?.group.visible;
+    const sceneWidth=campus?this.campus.width*.90+this.campus.depth*.50:this.state?.kind==='capacity'?22:28.2;
+    const sceneHeight=campus?this.campus.width*.39+this.campus.depth*.65:this.state?.kind==='capacity'?12.5:16.8;
     const scale=Math.min(Math.min(first.width,second.width)/sceneWidth,
       Math.max(45,h-first.top-first.bottom)/sceneHeight);
     this.setFrustum(this.main,left,h,first,scale);
@@ -208,11 +226,27 @@ class Yard {
   }
 
   update(state){
+    const previous=this.state?.kind;
     this.state=state;
     if(this.recovered){this.recovered.update(state);return;}
+    if(state.campus?.warehouses!==this.campusProfiles){
+      if(this.campus){
+        this.campus.group.removeFromParent();
+        this.campus.group.traverse(object=>{
+          if(object.isSprite){object.material.map.dispose();object.material.dispose();}
+          if(object.isInstancedMesh){object.dispose();object.material.dispose();}
+        });
+      }
+      this.campusProfiles=state.campus?.warehouses;
+      this.campus=this.campusProfiles?.length?buildCampus(this.scenes[0].scene,this.campusProfiles):null;
+    }
+    const map=state.kind==='campus';
+    if(this.campus)this.campus.group.visible=map;
+    if(previous!==state.kind&&(map||previous==='campus'))this.camera('iso');
+    const slots=yardBays(Math.max(state.left.length,state.right.length));
     for(const [index,side] of this.scenes.entries()){
-      const inYard=state.kind!=='capacity';
-      side.yard.visible=inYard;side.capacity.visible=!inYard;
+      const inYard=state.kind!=='capacity'&&!map;
+      side.yard.visible=inYard;side.capacity.visible=!inYard&&!map;
       side.scene.background.setHex(inYard?0xf0f3f5:0xf2f5f6);
       clearStock(side);
       const bills=index===0?state.left:state.right;
@@ -220,8 +254,8 @@ class Yard {
       const replay=state.kind==='replay';
       if(inYard){
         if(replay)addStock(side,state.ledgers[index]);
-        loadYard(side,bills,state.selected,changes,replay);
-      }else loadCapacity(side,bills,state.selected);
+        loadYard(side,bills,state.selected,changes,replay,slots);
+      }else if(!map)loadCapacity(side,bills,state.selected,slots);
     }
     this.progress(state.progress);
   }
@@ -230,6 +264,11 @@ class Yard {
     this.state.progress=value;
     if(this.recovered){this.recovered.progress(value);return;}
     const seconds=frameTime(value);
+    if(this.campus?.group.visible){
+      paintCampus(this.campus,this.state.campusState,this.state.warehouse,seconds);
+      this.schedule();
+      return;
+    }
     for(const [index,side] of this.scenes.entries()){
       const ledger=this.state.ledgers[index];
       const balances=stockLevel(ledger,seconds);
@@ -266,6 +305,11 @@ class Yard {
     const hit=new THREE.Raycaster();
     hit.setFromCamera(new THREE.Vector2(x/(second?width-half:half)*2-1,-(event.clientY-box.top)/height*2+1),
       second?this.alt:this.main);
+    if(this.campus?.group.visible){
+      const warehouse=hit.intersectObjects(this.campus.targets,false)[0]?.object.userData.warehouse;
+      if(warehouse)this.onWarehouse(warehouse);
+      return;
+    }
     const active=this.scenes[second?1:0].targets.filter(o=>o.visible&&o.parent.visible);
     const item=hit.intersectObjects(active,false)[0]?.object;
     if(item?.userData.bill) this.onSelect(item.userData.bill);
@@ -355,13 +399,6 @@ function structures(g){
   forklift(g,8.88,6.08);
   pallet(g,-10.18,6.04,.76);
   pallet(g,-8.5,6.14,.70);
-  for(const [n,[x,z]] of bays.entries()) {
-    for(const side of [-1,1]){
-      box(g,x+side*2.02,.013,z,.035,.011,3.3,0xf5f5e9);
-      box(g,x,.014,z+side*1.65,4.06,.012,.041,0xf5f5e9);
-    }
-    slabLabel(g,'STG  '+place(n),x,z+1.29,.50,{wide:2.28});
-  }
   slabLabel(g,'待交运集货区 / OUTBOUND',-.80,7.06,.62,{wide:8.5,ink:'#48616c'});
   slabLabel(g,'搬运通道',.0,.68,.56,{wide:3.8,ink:'#607c80'});
   for(const [x,z] of [[-9.85,.87],[8.1,.87],[-4.95,5.89]]){
@@ -486,9 +523,10 @@ function addStock(side,ledger){
   }
 }
 
-function loadPickup(side,bill,groups,x,z){
+function loadPickup(side,bill,groups,x,z,scale){
   const mover=new THREE.Group();
   side.stock.add(mover);
+  mover.scale.setScalar(scale);
   forklift(mover,0,0,0);
   const cart=new THREE.Group();
   cart.position.set(0,.06,-1.02);
@@ -508,18 +546,19 @@ function loadPickup(side,bill,groups,x,z){
     path:[[x,z],[x,lane],[exit,lane],[exit,-7.25]]});
 }
 
-function loadYard(side,bills,selected,changes,replay){
+function loadYard(side,bills,selected,changes,replay,slots){
   for(const [i,bill] of bills.entries()){
-    const [x,z]=bays[i];
+    const {x,z,scale}=slots[i];
     const isSelected=bill.id===selected;
     const trade=changes?.get(bill.id);
-    if(isSelected||trade)outline(side.stock,x,z,isSelected?P.active:parcelColor(trade));
+    const bay=new THREE.Group();
+    bay.position.set(x,0,z);bay.scale.setScalar(scale);side.stock.add(bay);
+    outline(bay,0,0,isSelected?P.active:trade?parcelColor(trade):0xf1f3ea);
     const groups=cargoGroups(bill);
     if(groups.length){
       const pallets=stagingPallets(groups), cols=Math.min(pallets.length,4);
       const staging=new THREE.Group();
-      staging.position.set(x,0,z);
-      side.stock.add(staging);
+      bay.add(staging);
       for(const [j,{entry,label}] of pallets.entries()){
         const parcel=new THREE.Group();
         parcel.position.set((j%cols-(cols-1)/2)*.86,0,pallets.length>4?(Math.floor(j/cols)-.5)*1.04:0);
@@ -529,32 +568,35 @@ function loadYard(side,bills,selected,changes,replay){
       }
       if(replay){
         side.staging.push({group:staging,time:eventSeconds(bill.pickup)});
-        loadPickup(side,bill,groups,x,z);
+        loadPickup(side,bill,groups,x,z,scale);
       }
-      const hit=box(side.stock,x,.018,z,3.65,.008,2.72,0xdce3e0);
+      const hit=box(bay,0,.018,0,3.65,.008,2.72,0xdce3e0);
       hit.castShadow=false;hit.material=hit.material.clone();hit.material.colorWrite=false;hit.material.depthWrite=false;
       hit.userData.bill=bill.id;hit.userData.disposeMaterial=true;side.targets.push(hit);
     }
     const details=replay?bill.pickup.slice(11,16):shortVolume(bill.allocated)+' m³';
     const label=bill.absent?'本仓无提货':details+' · '+bill.id;
-    if(isSelected||i<4||bill.absent)tag(side.stock,label,x,1.64,z+.66,isSelected);
+    if(isSelected||i<4||bill.absent)tag(bay,label,0,1.64,.66,isSelected);
   }
 }
 
-function loadCapacity(side,bills,selected){
+function loadCapacity(side,bills,selected,slots){
   const W=3.1,H=1.82,D=1.75;
   for(const [i,bill] of bills.entries()){
-    const [x,z]=bays[i];
+    const plot=new THREE.Group();
+    const slot=slots[i];
+    plot.position.set(slot.x,0,slot.z);plot.scale.setScalar(slot.scale);side.stock.add(plot);
+    const x=0,z=0;
     const picked=bill.id===selected, edge=picked?0x286182:0x678087;
-    box(side.stock,x,.032,z,W+.1,.065,D+.13,bill.shortfall?0xd7bca5:0xc1d6cb);
+    box(plot,x,.032,z,W+.1,.065,D+.13,bill.shortfall?0xd7bca5:0xc1d6cb);
     for(const sx of [-1,1]){
-      for(const sz of [-1,1])box(side.stock,x+sx*W/2,H/2,z+sz*D/2,.038,H,.039,edge);
-      box(side.stock,x+sx*W/2,H,z,.038,.037,D,edge);
-      box(side.stock,x,H,z+sx*D/2,W,.037,.039,edge);
+      for(const sz of [-1,1])box(plot,x+sx*W/2,H/2,z+sz*D/2,.038,H,.039,edge);
+      box(plot,x+sx*W/2,H,z,.038,.037,D,edge);
+      box(plot,x,H,z+sx*D/2,W,.037,.039,edge);
     }
     let base=0;
     const group=new THREE.Group();
-    group.position.set(x,.068,z);side.stock.add(group);
+    group.position.set(x,.068,z);plot.add(group);
     const totals=byGrade(bill.lines);
     for(const [j,amount] of totals.entries()){
       if(!amount||!bill.cap)continue;
@@ -563,19 +605,19 @@ function loadCapacity(side,bills,selected){
       segment.userData.bill=bill.id;side.targets.push(segment);
       base+=h;
     }
-    const hit=box(side.stock,x,.03,z,W,.06,D,edge);
+    const hit=box(plot,x,.03,z,W,.06,D,edge);
     hit.userData.bill=bill.id;side.targets.push(hit);
     const label=shortVolume(bill.allocated)+' / '+shortVolume(bill.cap)+' m³';
-    tag(side.stock,bill.id,x,H+.57,z,picked);
-    tag(side.stock,label,x,H+.18,z+D*.20,bill.shortfall?'swap':'peer');
+    tag(plot,bill.id,x,H+.57,z,picked);
+    tag(plot,label,x,H+.18,z+D*.20,bill.shortfall?'swap':'peer');
     if(bill.lines.length)side.motions.push({group,capacity:true,time:eventSeconds(bill.pickup),duration:TRANSIT_SECONDS});
     else group.visible=false;
   }
 }
 
 class PlanView {
-  constructor(element,select){
-    this.root=element;this.select=select;
+  constructor(element,select,warehouse){
+    this.root=element;this.select=select;this.warehouse=warehouse;
     this.canvas=document.createElement('canvas');
     this.canvas.dataset.mode='2d';
     this.canvas.setAttribute('aria-label','动态集货与舱容平面回放');
@@ -586,7 +628,8 @@ class PlanView {
       const box=this.canvas.getBoundingClientRect();
       const x=event.clientX-box.left,y=event.clientY-box.top;
       const item=this.hit?.find(b=>x>=b.x && x<=b.x+b.w && y>=b.y && y<=b.y+b.h);
-      if(item) this.select(item.id);
+      if(item?.warehouse)this.warehouse(item.warehouse);
+      else if(item)this.select(item.id);
     });
   }
   update(state){this.state=state;this.draw();}
@@ -608,13 +651,41 @@ class PlanView {
     c.strokeStyle='#dce7eb';c.lineWidth=1;
     for(let x=0;x<w;x+=24){c.beginPath();c.moveTo(x,0);c.lineTo(x,h);c.stroke();}
     for(let y=0;y<h;y+=24){c.beginPath();c.moveTo(0,y);c.lineTo(w,y);c.stroke();}
+    if(this.state.kind==='campus'&&this.state.campus?.warehouses.length){
+      const sites=campusSites(this.state.campus.warehouses);
+      const r=scopeRect(this.root,w,h,0,false);
+      const size=Math.min(r.width/(46*Math.min(4,sites.length)),(h-r.top-r.bottom)/(54*Math.ceil(sites.length/4)));
+      const originX=r.left+r.width/2,originY=(h+r.top-r.bottom)/2;
+      for(const {profile,x,z} of sites){
+        const left=originX+(x-20)*size, top=originY+(z-22)*size, width=40*size,height=44*size;
+        c.fillStyle='#f1f6f5';c.fillRect(left,top,width,height);
+        c.strokeStyle=profile.warehouse===this.state.warehouse?'#3a7893':'#95aab0';
+        c.lineWidth=profile.warehouse===this.state.warehouse?2:1;c.strokeRect(left,top,width,height);
+        const state=this.state.campusState?.[profile.warehouse];
+        const stock=(state?.storage||[]).reduce((amount,n)=>amount+n,0);
+        const used=(state?.staging||0)-(state?.departures||[])
+          .reduce((n,[time,[slots]])=>seconds>=time?n+slots:n,0);
+        c.fillStyle='#355666';c.textAlign='left';c.font='600 '+Math.max(10,Math.min(15,width/10))+'px sans-serif';
+        c.fillText('子仓 '+profile.warehouse,left+6,top+20,width-12);
+        for(const [i,[capacity,occupied,tint]] of [[profile.stockSlots,stock,'#779cb4'],[profile.stagingSlots,used,'#438c80']].entries()){
+          const row=top+height*(.35+i*.31), span=width-12;
+          c.fillStyle='#dce8e9';c.fillRect(left+6,row,span,9);
+          c.fillStyle=tint;c.fillRect(left+6,row,capacity?span*occupied/capacity:0,9);
+          c.fillText(occupied+' / '+capacity+' 位',left+6,row+24,span);
+        }
+        this.hit.push({warehouse:profile.warehouse,x:left,y:top,w:width,h:height});
+      }
+      return;
+    }
     const run=(xs,index,bills)=>{
       const r=scopeRect(this.root,w,h,index,split);
       const start=xs+r.left, width=r.width, height=h-r.top-r.bottom;
       const gridWidth=Math.min(width,height*1.8,split?scopeRect(this.root,w,h,1-index,true).width:width);
       const a=start+(width-gridWidth)/2, b=r.top+height*.12;
-      const columns=gridWidth<260?2:4;
-      const boxw=gridWidth/columns, boxh=height*.75/(8/columns);
+      const count=Math.max(this.state.left.length,this.state.right.length);
+      const columns=gridWidth<260?2:count<=8?4:Math.max(5,Math.min(8,Math.ceil(Math.sqrt(count*1.45))));
+      const rows=Math.max(2,Math.ceil(count/columns));
+      const boxw=gridWidth/columns, boxh=height*.75/rows;
       c.fillStyle='#dce6e0';c.fillRect(a,b,gridWidth,height*.78);
       c.fillStyle='#677e85';c.fillRect(a,b-15,gridWidth,12);
       for(let j=0;j<5;j++){

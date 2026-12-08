@@ -22,9 +22,8 @@ def results_for(inputs, output):
 def result_payload(inputs, output):
     result = results_for(inputs, output)
     audit = read_json(output / "verification.json")
-    return dict(timelineVersion=2, metrics=read_json(output / "evaluation_metrics.json"), hash=audit["allocation_sha256"],
-                options=result.options, default=result.default,
-                warehouses=sorted({r["warehouse"] for r in result.options}))
+    return dict(timelineVersion=3, metrics=read_json(output / "evaluation_metrics.json"),
+                hash=audit["allocation_sha256"], **result.layout())
 
 
 def solve(method='selected'):

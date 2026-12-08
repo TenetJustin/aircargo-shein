@@ -125,7 +125,7 @@ async function roundData(run,scope) {
   if(run.status!=='solved')throw Error('请先完成求解与独立核验');
   if(run.demo) demoData??=await readDemo('demo');
   const found=run.demo?demoData.rounds.find(r=>matches(r,scope)):
-    (run.options.some(r=>matches(r,scope))?await work('round',{run:run.id,entries:run.entries,artifacts:run.result,scope}):null);
+    await work('round',{run:run.id,entries:run.entries,artifacts:run.result,scope});
   const detail=found||emptyRound(scope);
   scopeCache.set(run,{scope,detail});
   return {...detail,decision:selected(run,scope)};
@@ -167,6 +167,7 @@ async function decision(run,choice) {
 
 export async function request(url,args={}) {
   const {pathname,searchParams}=new URL(url,location.href);
+  if (pathname==='/api/case') return null;
   if (pathname==='/api/demo') {
     if(args.method==='POST') return demo();
     throw Error('请先载入样例');
@@ -185,12 +186,12 @@ export async function request(url,args={}) {
   if (op==='solve') return solve(run);
   if (op==='rounds') {
     if(run.demo) demoData??=await readDemo('demo');
-    else if(run.status==='solved'&&!run.timelineVersion){
+    else if(run.status==='solved'&&run.timelineVersion!==3){
       Object.assign(run,await work('index',{run:run.id,entries:run.entries,artifacts:run.result}));
       await store(run);
     }
-    const {options,warehouses,default:initial}=run.demo?demoData:run;
-    return {options,warehouses,default:initial};
+    const {options,warehouses,campus,default:initial}=run.demo?demoData:run;
+    return {options,warehouses,campus,default:initial};
   }
   if (op==='round') return roundData(run,scopeValue(searchParams));
   if (op==='compare') return comparison(run,searchParams.get('method'),scopeValue(searchParams));

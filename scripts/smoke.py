@@ -56,7 +56,14 @@ def main():
     assert run["status"] == "solved", run
     assert run["hash"] == demo["hash"]
 
-    scope = get(root + "/rounds")["default"]
+    layout = get(root + "/rounds")
+    assert layout["campus"]["slotM3"] == 3
+    for profile in layout["campus"]["warehouses"]:
+        options = [x for x in layout["options"] if x["warehouse"] == profile["warehouse"]]
+        assert profile["stagingSlots"] == max(x["staging"] for x in options)
+        assert profile["stockSlots"] == max(sum(x["storage"]) for x in options)
+        assert profile["maxTickets"] == max(x["count"] for x in options)
+    scope = layout["default"]
     query = urlencode({"hour": scope["hour"], "warehouse": scope["warehouse"]})
     round_data = get(root + "/round?" + query)
     assert round_data["enabled"] == ["after", "before"], round_data["enabled"]

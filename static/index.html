@@ -14,7 +14,7 @@
 <main class="workspace">
   <section id="scene" class="scene" aria-label="配载场景">
     <div id="scene-model" class="scene-model"></div>
-    <div id="scene-empty" class="scene-empty" hidden><strong>等待配载结果</strong><span>导入两份工作簿后运行配载。</span></div>
+    <div id="scene-empty" class="scene-empty" hidden><strong>导入赛方数据</strong><span>导入两份工作簿，查看原题厂区与逐小时配载。</span><button id="start-import" class="button primary">导入 Excel</button></div>
   </section>
 
   <header class="dock top-dock" id="top-dock">
@@ -35,15 +35,15 @@
   </header>
 
   <aside class="dock ticket-pane" id="left-dock" aria-label="本轮提单">
-    <div class="pane-header"><h2>本轮提单 <span id="ticket-count" class="count">—</span></h2><button class="icon-button" data-close="left" aria-label="收起提单列表" title="收起提单列表">‹</button></div>
-    <div class="ticket-filter"><label class="search"><span aria-hidden="true">⌕</span><input id="search" type="search" placeholder="搜索提单号或目的港" aria-label="搜索提单"></label></div>
+    <div class="pane-header"><h2><span id="left-title">本轮提单</span> <span id="ticket-count" class="count">—</span></h2><button class="icon-button" data-close="left" aria-label="收起提单列表" title="收起提单列表">‹</button></div>
+    <div class="ticket-filter" id="ticket-filter"><label class="search"><span aria-hidden="true">⌕</span><input id="search" type="search" placeholder="搜索提单号或目的港" aria-label="搜索提单"></label></div>
     <div id="ticket-list" class="ticket-list"></div>
     <div class="pane-foot" id="list-note">选择提单定位对应集货位</div>
   </aside>
 
   <section class="viewport-controls" aria-label="场景控制">
     <div class="scene-toolbar">
-      <div class="segments" role="group" aria-label="场景类型"><button data-scene="yard" aria-pressed="true">集货计划</button><button data-scene="replay" aria-pressed="false">库存回放</button><button data-scene="capacity" aria-pressed="false">舱容</button></div>
+      <div class="segments" role="group" aria-label="场景类型"><button data-scene="campus" aria-pressed="true">厂区总览</button><button data-scene="yard" aria-pressed="false">集货计划</button><button data-scene="replay" aria-pressed="false">库存回放</button><button data-scene="capacity" aria-pressed="false">舱容</button></div>
       <div class="segments" role="group" aria-label="方案视图">
         <button id="view-after" data-view="after" aria-pressed="true">推荐</button>
         <button id="view-before" data-view="before" aria-pressed="false" hidden>互换前</button>
