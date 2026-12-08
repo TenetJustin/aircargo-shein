@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#111a23">
+  <title>航空货运配载工作台</title>
+  <link rel="stylesheet" href="/assets/styles.css">
+  <script type="importmap">{"imports":{"three":"/assets/vendor/three.module.min.js"}}</script>
+  <script type="module" src="/assets/app.js"></script>
+</head>
+<body>
+<header class="masthead">
+  <div class="brand"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span><div><strong>航空货运配载工作台</strong><span>AIR CARGO OPERATIONS</span></div></div>
+  <div class="mast-actions"><span id="mode-tag" class="tag"><i></i> 正在载入</span><button id="open-import" class="button">＋ 导入 Excel</button></div>
+</header>
+
+<main class="shell">
+  <header class="work-header">
+    <div><p class="eyebrow">配载审阅</p><h1>子仓待交运区</h1></div>
+    <div class="work-actions">
+      <label>子仓<select id="warehouse" aria-label="子仓" disabled><option>—</option></select></label>
+      <label>决策小时<select id="hour" aria-label="决策小时" disabled><option>—</option></select></label>
+      <button id="solve" class="button primary" hidden>运行配载</button>
+    </div>
+  </header>
+
+  <div class="statusbar" id="statusbar" role="status" aria-live="polite"><span class="indicator"></span><span>正在读取示例数据…</span></div>
+
+  <div class="work-grid">
+    <aside class="card ticket-pane" aria-label="本轮提单">
+      <div class="pane-header"><h2>本轮提单</h2><span id="ticket-count" class="count">—</span></div>
+      <div class="ticket-filter"><label class="search"><span aria-hidden="true">⌕</span><input id="search" type="search" placeholder="搜索提单号或目的港" aria-label="搜索提单"></label></div>
+      <div id="ticket-list" class="ticket-list"></div>
+      <div class="pane-foot"><span class="key-dot"></span><span id="list-note">蓝色标记所选提单</span></div>
+    </aside>
+
+    <section class="card center" aria-label="配载 3D 场景">
+      <div class="scene-header">
+        <div><h2>集货区</h2><span id="stage-caption">选择仓与轮次查看集货计划</span></div>
+        <div class="segments" role="group" aria-label="方案视图">
+          <button id="view-after" data-view="after" aria-pressed="true">推荐</button>
+          <button id="view-before" data-view="before" aria-pressed="false" disabled>互换前</button>
+          <button id="view-compare" data-view="compare" aria-pressed="false" disabled>前后对比</button>
+        </div>
+      </div>
+      <div id="scene" class="scene">
+        <div id="scene-model" class="scene-model"></div>
+        <div class="scene-top"><span id="scene-loc" class="spatial-label">待交运区</span><span class="spatial-label muted-label">布位示意</span></div>
+        <div id="compare-overlay" class="compare-overlay" hidden><span>互换前</span><span>互换后</span></div>
+        <div id="scene-empty" class="scene-empty" hidden><strong>等待配载结果</strong><span>导入提单和每小时货源表后运行配载。</span></div>
+        <div class="camera-group" role="group" aria-label="场景视角">
+          <button data-camera="iso" aria-label="斜俯视" title="斜俯视">◇</button><button data-camera="top" aria-label="平面视图" title="平面视图">▦</button><button data-camera="reset" aria-label="复位视角" title="复位视角">⟲</button>
+        </div>
+        <div class="scene-key"><span><i class="swatch ordinary"></i>货批</span><span><i class="swatch selected"></i>所选提单</span><span><i class="swatch changed"></i><i class="swatch changed-peer"></i>互换货批</span></div>
+      </div>
+      <nav class="steps" aria-label="计算追溯">
+        <button type="button" data-node="input" aria-pressed="false"><i></i>输入快照</button>
+        <button type="button" data-node="round" aria-pressed="false"><i></i>本轮范围</button>
+        <button type="button" data-node="plan" aria-pressed="false"><i></i>选仓结果</button>
+        <button type="button" data-node="swap" aria-pressed="false"><i></i>货批互换</button>
+        <button type="button" data-node="audit" aria-pressed="false"><i></i>独立核验</button>
+      </nav>
+      <div class="scene-insight" id="insight"></div>
+    </section>
+
+    <aside class="card review" aria-label="方案详情">
+      <div class="pane-header"><h2>方案审阅</h2><span id="audit-badge" class="audit-pill">待核验</span></div>
+      <div class="review-scroll">
+        <div id="review-summary"></div>
+        <div id="review-trades"></div>
+        <details class="lines-panel" id="lines-panel"><summary>逐批配货 <span id="line-count"></span></summary><div id="line-list"></div></details>
+      </div>
+      <div class="decision-box">
+        <div id="decision-state" class="decision-state"></div>
+        <label for="choice" class="small-cap">拟采用方案</label>
+        <select id="choice" disabled><option value="after">推荐 · 同轮货批互换</option></select>
+        <div class="review-actions"><button id="defer" class="button" disabled>暂缓</button><button id="confirm" class="button primary" disabled>确认采用</button></div>
+        <div id="exports" class="export-row" hidden><a id="export-csv" class="export-link">↓ 导出 CSV</a><a id="export-record" class="export-link">↓ 审阅记录</a></div>
+      </div>
+    </aside>
+  </div>
+</main>
+
+<dialog id="import-dialog" class="drawer">
+  <form id="import-form">
+    <div class="drawer-head"><div><p class="eyebrow">输入快照</p><h2>导入配载资料</h2></div><button type="button" id="close-import" class="icon-button" aria-label="关闭导入">×</button></div>
+    <p>工作台读取两份赛方格式的 Excel。每次导入形成独立的输入版本。</p>
+    <label class="upload-slot" id="slot-bills"><strong>提单工作簿</strong><span>提单明细、目的港单公斤成本</span><input id="bills" name="bills" type="file" accept=".xlsx" required></label>
+    <a class="sample-link" href="/api/sample/bills">下载提单样例</a>
+    <label class="upload-slot" id="slot-stock"><strong>每小时货源工作簿</strong><span>渠道、子仓、货好与体积密度</span><input id="stock" name="stock" type="file" accept=".xlsx" required></label>
+    <a class="sample-link" href="/api/sample/stock">下载货源样例</a>
+    <div class="inline-error" id="import-error" role="alert" hidden></div>
+    <div class="drawer-actions"><button id="reload-demo" type="button" class="button">打开样例</button><button id="upload" type="submit" class="button primary">校验并导入</button></div>
+  </form>
+</dialog>
+
+<dialog id="defer-dialog" class="modal">
+  <form id="defer-form">
+    <h2>暂缓本轮方案</h2><label for="defer-reason">暂缓原因</label><textarea id="defer-reason" maxlength="500" required rows="3"></textarea>
+    <div class="drawer-actions"><button id="cancel-defer" type="button" class="button">取消</button><button type="submit" class="button primary">记录暂缓</button></div>
+  </form>
+</dialog>
+<div id="toast" role="status" class="toast" hidden></div>
+</body>
+</html>

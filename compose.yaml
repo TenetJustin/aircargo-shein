@@ -1,0 +1,11 @@
+services:
+  workbench:
+    build: .
+    ports:
+      - "127.0.0.1:3000:3000"
+    volumes:
+      - workbench-data:/var/lib/air-cargo
+    restart: unless-stopped
+
+volumes:
+  workbench-data:

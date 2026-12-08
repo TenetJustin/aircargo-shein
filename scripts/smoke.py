@@ -1,0 +1,76 @@
+"""HTTP acceptance checks for the release container and its synthetic example."""
+from urllib.request import Request, urlopen
+from urllib.error import URLError
+from urllib.parse import urlencode
+from time import sleep
+from uuid import uuid4
+import csv
+import io
+import json
+import os
+
+BASE = os.environ.get("WORKBENCH_URL", "http://127.0.0.1:3000")
+
+
+def exchange(route, data=None, content_type="application/json"):
+    req = Request(BASE + route, data=data, headers={"Content-Type": content_type})
+    with urlopen(req, timeout=10) as response:
+        return response.read()
+
+
+def get(route):
+    return json.loads(exchange(route))
+
+
+def post(route, body=None):
+    return json.loads(exchange(route, json.dumps(body or {}).encode()))
+
+
+def main():
+    for _ in range(100):
+        try:
+            assert "<title>航空货运配载工作台</title>" in exchange("/").decode()
+            break
+        except URLError:
+            sleep(.15)
+    else:
+        raise RuntimeError("Service did not start")
+
+    demo = post("/api/demo")
+    assert demo["metrics"]["full"] == demo["metrics"]["tickets"] == 4
+    boundary = uuid4().hex
+    parts = []
+    for role in ("bills", "stock"):
+        header = (f"--{boundary}\r\n"
+                  f'Content-Disposition: form-data; name="{role}"; filename="{role}.xlsx"\r\n'
+                  "Content-Type: application/octet-stream\r\n\r\n").encode()
+        parts.append(header + exchange(f"/api/sample/{role}") + b"\r\n")
+    parts.append(f"--{boundary}--\r\n".encode())
+    run = json.loads(exchange("/api/runs", b"".join(parts), f"multipart/form-data; boundary={boundary}"))
+    root = f"/api/runs/{run['id']}"
+    post(root + "/solve")
+    for _ in range(100):
+        run = get(root)
+        if run["status"] in ("solved", "failed"):
+            break
+        sleep(.15)
+    assert run["status"] == "solved", run
+    assert run["hash"] == demo["hash"]
+
+    scope = get(root + "/rounds")["default"]
+    query = urlencode({"hour": scope["hour"], "warehouse": scope["warehouse"]})
+    round_data = get(root + "/round?" + query)
+    assert round_data["enabled"] == ["after", "before"], round_data["enabled"]
+    assert round_data["trades"][0]["amount"] == 100000
+    choice = post(root + "/decision", {"hour": scope["hour"], "warehouse": scope["warehouse"],
+                                        "version": "before", "revision": run["revision"]})
+    assert choice["decision"]["version"] == "before"
+    exported = exchange(root + "/export?" + query).decode("utf-8-sig")
+    assert len(next(csv.reader(io.StringIO(exported)))) == 6
+    decision = get(root + "/export?" + query + "&kind=json")
+    assert decision["decision"]["version"] == "before"
+    print("Verified synthetic upload, solver SHA, alternatives, review and export")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,6 @@
+/.workbench/
+/.venv/
+/demo/
+/samples/
+**/__pycache__/
+*.pyc

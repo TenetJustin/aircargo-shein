@@ -1,0 +1,10 @@
+**
+!requirements.txt
+!server.py
+!engine/
+!engine/**
+!static/
+!static/**
+!scripts/
+!scripts/prepare_demo.py
+**/__pycache__/

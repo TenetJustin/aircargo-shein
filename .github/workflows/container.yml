@@ -1,0 +1,49 @@
+name: Build and verify workbench
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build image
+        id: image
+        env:
+          REPOSITORY: ${{ github.repository }}
+          REVISION: ${{ github.sha }}
+        run: |
+          image="ghcr.io/${REPOSITORY,,}"
+          docker build --label "org.opencontainers.image.source=https://github.com/${REPOSITORY}" \
+            -t "$image:$REVISION" .
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+      - name: Verify import, solve, review and export
+        env:
+          IMAGE: ${{ steps.image.outputs.image }}
+          REVISION: ${{ github.sha }}
+        run: |
+          docker run --detach --rm --name air-cargo-test -p 127.0.0.1:3000:3000 "$IMAGE:$REVISION"
+          trap 'docker logs air-cargo-test; docker stop air-cargo-test' EXIT
+          python3 scripts/smoke.py
+      - name: Publish verified container
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        env:
+          IMAGE: ${{ steps.image.outputs.image }}
+          REVISION: ${{ github.sha }}
+          ACTOR: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$ACTOR" --password-stdin
+          docker tag "$IMAGE:$REVISION" "$IMAGE:latest"
+          docker push "$IMAGE:$REVISION"
+          docker push "$IMAGE:latest"
