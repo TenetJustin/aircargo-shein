@@ -70,7 +70,7 @@ class Yard {
     this.renderer.setPixelRatio(Math.min(1.6,window.devicePixelRatio));
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-    this.renderer.setClearColor(0xc2cece);
+    this.renderer.setClearColor(0xf0f3f5);
     this.renderer.outputColorSpace=THREE.SRGBColorSpace;
     this.renderer.domElement.setAttribute('aria-label','可旋转的三维集货区');
     this.renderer.domElement.dataset.mode='3d';
@@ -101,7 +101,7 @@ class Yard {
 
   makeScene(){
     const scene=new THREE.Scene();
-    scene.background=new THREE.Color(0xc2cece);
+    scene.background=new THREE.Color(0xf0f3f5);
     scene.add(new THREE.HemisphereLight(0xfff9ea,0x788e9c,2.08));
     const key=new THREE.DirectionalLight(0xfff5dd,2.25);
     key.position.set(-12,22,14);key.castShadow=true;
@@ -116,8 +116,8 @@ class Yard {
     scene.add(stock);
     const capacity=new THREE.Group();
     scene.add(capacity);
-    box(capacity,0,-.68,0,150,.35,150,0xbac6c7);
-    box(capacity,0,-.25,0,24.3,.45,14,0xa7b9bc);
+    box(capacity,0,-.68,0,150,.35,150,0xe9eef0);
+    box(capacity,0,-.25,0,24.3,.45,14,0xd8e2e6);
     return {scene,stock,targets:[],motions:[],yard:set,capacity};
   }
 
@@ -184,7 +184,7 @@ class Yard {
     for(const [index,side] of this.scenes.entries()){
       const inYard=state.kind!=='capacity';
       side.yard.visible=inYard;side.capacity.visible=!inYard;
-      side.scene.background.setHex(inYard?0xb4c4c7:0xc0d0d3);
+      side.scene.background.setHex(inYard?0xf0f3f5:0xf2f5f6);
       clearStock(side);
       const bills=index===0?state.left:state.right;
       const changes=index===0?state.changesLeft:state.changesRight;
@@ -267,9 +267,9 @@ function slabLabel(parent,text,x,z,size,{ink='#385055',wide=3.6,align='center'}=
 function tag(parent,text,x,y,z,accent){
   const c=document.createElement('canvas');c.width=512;c.height=110;
   const ctx=c.getContext('2d');
-  ctx.fillStyle=accent==='swap'?'#ffe6b8':accent==='peer'?'#c6eee5':accent?'#273f53':'#e9efeb'; ctx.roundRect(0,0,512,110,16);ctx.fill();
+  ctx.fillStyle=accent==='swap'?'#ffe6b8':accent==='peer'?'#c6eee5':accent?'#e2eff8':'#f4f8f8'; ctx.roundRect(0,0,512,110,16);ctx.fill();
   ctx.strokeStyle=accent==='swap'?'#b87d2b':accent==='peer'?'#327b73':accent?'#76b5ec':'#a4b3ad'; ctx.lineWidth=6;ctx.stroke();
-  ctx.fillStyle=accent===true?'#f4f8fc':'#2a3b44';ctx.font='700 48px Arial';ctx.textAlign='center';ctx.textBaseline='middle';
+  ctx.fillStyle=accent===true?'#1d4e6f':'#2a3b44';ctx.font='700 48px Arial';ctx.textAlign='center';ctx.textBaseline='middle';
   ctx.fillText(text,256,57,475);
   const t=new THREE.CanvasTexture(c);t.colorSpace=THREE.SRGBColorSpace;
   const sprite=new THREE.Sprite(new THREE.SpriteMaterial({map:t,depthTest:false}));
@@ -277,8 +277,8 @@ function tag(parent,text,x,y,z,accent){
 }
 
 function structures(g){
-  box(g,0,-1.05,0,150,.35,150,0xb3c3c5);
-  const grid=new THREE.GridHelper(56,28,0x9eafb4,0xa8bbbe);
+  box(g,0,-1.05,0,150,.35,150,0xe8eef0);
+  const grid=new THREE.GridHelper(56,28,0xd0dce1,0xdbe5e9);
   grid.position.y=-.867;g.add(grid);
   box(g,0,-.45,0,25.2,.85,16.4,P.curb);
   box(g,0,-.07,0,24.9,.13,16.1,P.slab);
@@ -507,8 +507,8 @@ class PlanView {
     }
     c.setTransform(ratio,0,0,ratio,0,0);this.hit=[];
     const split=this.state.compare, capacity=this.state.kind==='capacity';
-    c.fillStyle='#b4c4c7';c.fillRect(0,0,w,h);
-    c.strokeStyle='#a9bcc1';c.lineWidth=1;
+    c.fillStyle='#eef3f5';c.fillRect(0,0,w,h);
+    c.strokeStyle='#dce7eb';c.lineWidth=1;
     for(let x=0;x<w;x+=24){c.beginPath();c.moveTo(x,0);c.lineTo(x,h);c.stroke();}
     for(let y=0;y<h;y+=24){c.beginPath();c.moveTo(0,y);c.lineTo(w,y);c.stroke();}
     const run=(xs,index,bills)=>{
