@@ -197,10 +197,10 @@ class Yard {
       clearStock(side);
       const bills=index===0?state.left:state.right;
       const changes=index===0?state.changesLeft:state.changesRight;
-      const ledger=state.ledgers[index];
+      const replay=state.kind==='replay';
       if(inYard){
-        addStock(side,ledger);
-        loadYard(side,bills,state.selected,changes);
+        if(replay)addStock(side,state.ledgers[index]);
+        loadYard(side,bills,state.selected,changes,replay);
       }else loadCapacity(side,bills,state.selected);
     }
     this.progress(state.progress);
@@ -465,38 +465,54 @@ function addStock(side,ledger){
   }
 }
 
-function loadYard(side,bills,selected,changes){
+function loadPickup(side,bill,groups,x,z){
+  const mover=new THREE.Group();
+  side.stock.add(mover);
+  forklift(mover,0,0,0);
+  const cart=new THREE.Group();
+  cart.position.set(0,.06,-1.02);
+  mover.add(cart);
+  box(cart,0,.075,0,1.32,.119,.90,0x69787b);
+  const cols=Math.min(4,groups.length);
+  for(const [j,entry] of groups.entries()){
+    const parcel=new THREE.Group();
+    parcel.scale.setScalar(.48);
+    parcel.position.set(((j%cols)-(cols-1)/2)*.34,.15+Math.floor(j/cols)*.38,0);
+    cart.add(parcel);
+    const target=packageStack(parcel,entry);
+    target.userData.bill=bill.id;side.targets.push(target);
+  }
+  const origin=binX[groups[0].grade], lane=z<0?-3.65:.69, exit=x<0?-11.1:11.1;
+  side.motions.push({group:mover,time:eventSeconds(bill.pickup),duration:TRANSIT_SECONDS,
+    path:[[origin,-5.06],[origin,lane],[x,lane],[x,z],[x,lane],[exit,lane],[exit,-7.25]]});
+}
+
+function loadYard(side,bills,selected,changes,replay){
   for(const [i,bill] of bills.entries()){
     const [x,z]=bays[i];
     const isSelected=bill.id===selected;
     const trade=changes?.get(bill.id);
     if(isSelected||trade)outline(side.stock,x,z,isSelected?P.active:parcelColor(trade));
-    if(!bill.absent){
-      const groups=cargoGroups(bill);
-      const mover=new THREE.Group();
-      side.stock.add(mover);
-      forklift(mover,0,0,0);
-      const cart=new THREE.Group();
-      cart.position.set(0,.06,-1.02);
-      mover.add(cart);
-      box(cart,0,.075,0,1.32,.119,.90,0x69787b);
+    const groups=cargoGroups(bill);
+    if(groups.length&&replay){
+      loadPickup(side,bill,groups,x,z);
+    }else if(groups.length){
+      const columns=Math.min(groups.length,4);
       for(const [j,entry] of groups.entries()){
-        const cols=Math.min(4,groups.length);
         const parcel=new THREE.Group();
-        parcel.scale.setScalar(.48);
-        parcel.position.set(((j%cols)-(cols-1)/2)*.34,.15+Math.floor(j/cols)*.38,0);
-        cart.add(parcel);
+        parcel.position.set(x+(j%columns-(columns-1)/2)*.86,0,z+(groups.length>4?(Math.floor(j/columns)-.5)*1.04:0));
+        side.stock.add(parcel);
         const target=packageStack(parcel,entry);
         target.userData.bill=bill.id;side.targets.push(target);
       }
-      const origin=binX[groups[0].grade], lane=z<0?-3.65:.69, exit=x<0?-11.1:11.1;
-      side.motions.push({group:mover,time:eventSeconds(bill.pickup),duration:TRANSIT_SECONDS,
-        path:[[origin,-5.06],[origin,lane],[x,lane],[x,z],[x,lane],[exit,lane],[exit,-7.25]]});
+    }
+    if(groups.length){
       const hit=box(side.stock,x,.018,z,3.65,.008,2.72,0xdce3e0);
       hit.castShadow=false;hit.material=hit.material.clone();hit.material.colorWrite=false;hit.material.depthWrite=false;
       hit.userData.bill=bill.id;hit.userData.disposeMaterial=true;side.targets.push(hit);
     }
-    const label=bill.absent?'本仓无提货':bill.pickup.slice(11,16)+' · '+bill.id;
+    const details=replay?bill.pickup.slice(11,16):shortVolume(bill.allocated)+' m³';
+    const label=bill.absent?'本仓无提货':details+' · '+bill.id;
     if(isSelected||i<4||bill.absent)tag(side.stock,label,x,1.64,z+.66,isSelected);
   }
 }
@@ -562,6 +578,7 @@ class PlanView {
     }
     c.setTransform(ratio,0,0,ratio,0,0);this.hit=[];
     const split=this.state.compare, capacity=this.state.kind==='capacity';
+    const replay=this.state.kind==='replay';
     const seconds=this.state.progress*FRAME_SECONDS;
     c.fillStyle='#eef3f5';c.fillRect(0,0,w,h);
     c.strokeStyle='#dce7eb';c.lineWidth=1;
@@ -579,8 +596,8 @@ class PlanView {
       for(let j=0;j<5;j++){
         c.fillStyle='#a7bec1';c.fillRect(a+(j+.15)*gridWidth/5,b-14,gridWidth/8,9);
       }
-      const balances=stockLevel(this.state.ledgers?.[index],seconds);
-      if(!capacity){
+      if(replay){
+        const balances=stockLevel(this.state.ledgers?.[index],seconds);
         for(const [i,amount] of balances.entries()){
           if(!amount)continue;
           const x=a+i*gridWidth/4+5;
@@ -604,12 +621,14 @@ class PlanView {
           }
         }else{
           const groups=cargoGroups(bill);
-          const progress=groups.length?(seconds-eventSeconds(bill.pickup))/TRANSIT_SECONDS:1;
+          const progress=replay&&groups.length?(seconds-eventSeconds(bill.pickup))/TRANSIT_SECONDS:0;
           if(progress>=0&&progress<1){
+            const columns=Math.min(groups.length,4);
             for(const [i,entry] of groups.entries()){
               const dock=a+(entry.grade+.5)*gridWidth/4;
-              const dx=x+ww*(.09+(i%4)*.22),dy=y+hh*(.15+Math.floor(i/4)*.25);
-              const [px,py]=onRoute([[dock,b-7],[dx,dy],[a+gridWidth,b-8]],progress);
+              const dx=x+ww*(.42+(i%columns-(columns-1)/2)*.22);
+              const dy=y+hh*(.24+Math.floor(i/columns)*.25);
+              const [px,py]=replay?onRoute([[dock,b-7],[dx,dy],[a+gridWidth,b-8]],progress):[dx,dy];
               placements.push({entry,x:px,y:py,w:ww*.17,h:Math.max(7,hh*.18)});
             }
           }

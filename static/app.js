@@ -1,6 +1,6 @@
 import {buildYard} from './yard.js';
 import {request,exportLinks} from './api.js';
-import {grades,shortVolume,compareLabels} from './cargo.js';
+import {grades,byGrade,shortVolume,compareLabels} from './cargo.js';
 import {FRAME_SECONDS,FRAME_MS,eventClock,inventoryAt,pickupEvents} from './replay.js';
 
 const $ = (id) => document.getElementById(id);
@@ -16,7 +16,6 @@ const model={run:null,index:null,scene:null,selected:null,view:'after',node:'swa
 let interval, roundRequest=0, compareRequest=0, toastTimer, replayFrame=0, replayProgress=1;
 const yard=buildYard($('scene-model'),selectBill);
 const workspace=document.querySelector('.workspace');
-const reduced=matchMedia('(prefers-reduced-motion: reduce)');
 const emptyPlan={bills:[],quantity:0,full:0,cap:0,match:0,primary:0};
 
 const runUrl= () => '/api/runs/'+model.run.id;
@@ -127,12 +126,12 @@ async function loadRound(){
     model.choice=result.decision?.version==='before'?'before':'after';
     if(!result.before && model.view==='before')model.view='after';
     model.node=result.trades.length?'swap':'round';
-    replayProgress=1;
+    replayProgress=model.kind==='replay'?0:1;
     if(model.view==='compare')await loadComparison();
     if(i!==roundRequest)return;
     if(!model.selected)model.selected=model.comparison?.plan.bills[0]?.id||null;
     render();
-    if(model.playing || !reduced.matches) startMotion(true);
+    if(model.playing)startMotion(true);
   }catch(error){
     if(i===roundRequest){stopPlayback();alertUser(error.message);}
   }
@@ -143,14 +142,16 @@ async function loadWorkspace(run){
   stopPlayback();
   ++roundRequest;
   ++compareRequest;
-  Object.assign(model,{run,index:null,scene:null,selected:null,view:'after',comparison:null,compareIndex:null,pending:false});
+  Object.assign(model,{run,index:null,scene:null,selected:null,view:'after',kind:'yard',comparison:null,compareIndex:null,pending:false});
   localStorage.setItem('cargo-workbench-run',run.id);
   status();render();
   if(run.status==='solved'){
     const data=await request(runUrl()+'/rounds');
     if(run.id!==model.run.id)return;
     model.index=data;
-    refreshOptions(data.default.warehouse,data.default.hour);
+    const initial=data.options.find(slot=>slot.hour===data.default.hour&&slot.warehouse===data.default.warehouse&&slot.count)
+      ||data.options.find(slot=>slot.count)||data.default;
+    refreshOptions(initial.warehouse,initial.hour);
     await loadRound();
   }else{
     refreshOptions();
@@ -199,12 +200,15 @@ async function pickView(view){
     }
     render();
   }else await loadComparison();
-  if(!reduced.matches)startMotion(true);
 }
 
 function selectBill(id){
   if(!scopedBills().some(t=>t.id===id))return;
   model.selected=id;
+  if(model.kind==='replay'&&!model.playing){
+    model.kind='yard';
+    replayProgress=1;
+  }
   render();
 }
 
@@ -242,7 +246,14 @@ function startMotion(restart){
     drawReplayClock();
     if(replayProgress<1){replayFrame=requestAnimationFrame(frame);return;}
     if(!model.playing)return;
-    if($('hour').selectedIndex+1>=$('hour').options.length){stopPlayback();return;}
+    if($('hour').selectedIndex+1>=$('hour').options.length){
+      stopPlayback();
+      if(model.kind==='replay'){
+        model.kind='yard';
+        render();
+      }
+      return;
+    }
     $('hour').selectedIndex++;
     loadRound();
   }
@@ -253,12 +264,12 @@ let replayLedger=[];
 function drawReplayClock(){
   const r=model.scene, output=$('play-time');
   const seconds=replayProgress*FRAME_SECONDS;
-  const stamp=r?eventClock(r.hour,seconds):'—';
+  const stamp=r?eventClock(r.hour,model.kind==='yard'?0:seconds):'—';
   if(output.value!==stamp)output.value=stamp;
   if(!replayLedger.length)return;
-  const inventories=replayLedger.map(({stock,events})=>inventoryAt(stock,events,seconds));
+  const quantities=replayLedger.map(({stock,events,planned})=>model.kind==='replay'?inventoryAt(stock,events,seconds):planned);
   for(const [grade,element] of [...$('scene-key').querySelectorAll('small')].entries()){
-    const text=inventories.map(stock=>shortVolume(stock[grade])).join(' / ')+' m³';
+    const text=quantities.map(amounts=>shortVolume(amounts[grade])).join(' / ')+' m³';
     if(element.textContent!==text)element.textContent=text;
   }
 }
@@ -425,9 +436,12 @@ function render(){
     if(b.dataset.view==='before')b.hidden=!r?.before;
   }
   for(const b of document.querySelectorAll('[data-scene]')) b.setAttribute('aria-pressed',String(b.dataset.scene===model.kind));
-  replayLedger=r?[{stock:r.stock,events:pickupEvents(plan.bills)}]:[];
-  if(other)replayLedger.push({stock:model.comparison.stock,events:pickupEvents(other.bills)});
-  $('scene-key').innerHTML=r?'<span class="stock-legend-title">当前现货'+(other?'（推荐 / 对照）':'')+'</span>'+
+  const ledger=(p,stock)=>({stock,events:pickupEvents(p.bills),planned:byGrade(p.bills.flatMap(bill=>bill.lines))});
+  replayLedger=r?[ledger(plan,r.stock)]:[];
+  if(other)replayLedger.push(ledger(other,model.comparison.stock));
+  const legend=model.kind==='replay'?'当前现货':'计划配货';
+  $('scene-key').setAttribute('aria-label',legend+'方量');
+  $('scene-key').innerHTML=r?'<span class="stock-legend-title">'+legend+(other?'（推荐 / 对照）':'')+'</span>'+
     grades.map(g=>'<span style="--cargo:'+g.color+'"><i></i>'+g.name+' <small></small></span>').join(''):'';
   drawReplayClock();
   if($('metrics-dialog').open)drawMetrics();
@@ -452,8 +466,12 @@ function render(){
     changesRight:model.method==='before'?changesBefore:null});
   const mode=$('scene-model').querySelector('canvas')?.dataset.mode;
   document.querySelector('.camera-group').hidden=mode==='2d';
-  $('scene-mode').textContent=(mode==='2d'?'平面回放 · ':'')+(model.kind==='capacity'
-    ?'按提货时刻累计配货 · 舱容示意':'货好入库 → 计划提货 · 搬运路线示意');
+  const descriptions={
+    yard:'按提单显示计划配货 · 集货布位示意',
+    replay:'货好入库 → 计划提货 · 搬运路线示意',
+    capacity:'按提单计划方数显示 · 舱容示意'
+  };
+  $('scene-mode').textContent=(mode==='2d'?'平面示意 · ':'')+descriptions[model.kind];
 }
 
 async function decide(version,reason=''){
@@ -524,7 +542,13 @@ for(const [id,offset] of [['prev',-1],['next',1]]) $(id).addEventListener('click
 });
 $('play').addEventListener('click',()=>{
   if(model.playing){stopPlayback();return;}
-  model.playing=true;timeline();startMotion(false);
+  if(model.kind==='yard'){
+    model.kind='replay';
+    replayProgress=0;
+  }
+  model.playing=true;
+  render();
+  startMotion(false);
 });
 $('compare-method').addEventListener('change',async event=>{
   stopPlayback();
@@ -532,10 +556,14 @@ $('compare-method').addEventListener('change',async event=>{
   model.comparison=null;
   model.compareIndex=null;
   await loadComparison();
-  if(!reduced.matches)startMotion(true);
 });
 for(const b of document.querySelectorAll('[data-scene]')) b.addEventListener('click',()=>{
-  model.kind=b.dataset.scene;render();yard.camera('iso');
+  if(model.kind===b.dataset.scene)return;
+  stopPlayback();
+  model.kind=b.dataset.scene;
+  replayProgress=model.kind==='replay'?0:1;
+  render();
+  yard.camera('iso');
 });
 const docks=['top','left','right','bottom'];
 function setDock(key,shown){

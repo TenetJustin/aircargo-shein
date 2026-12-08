@@ -43,7 +43,7 @@
 
   <section class="viewport-controls" aria-label="场景控制">
     <div class="scene-toolbar">
-      <div class="segments" role="group" aria-label="场景类型"><button data-scene="yard" aria-pressed="true">集货区</button><button data-scene="capacity" aria-pressed="false">舱容</button></div>
+      <div class="segments" role="group" aria-label="场景类型"><button data-scene="yard" aria-pressed="true">集货计划</button><button data-scene="replay" aria-pressed="false">库存回放</button><button data-scene="capacity" aria-pressed="false">舱容</button></div>
       <div class="segments" role="group" aria-label="方案视图">
         <button id="view-after" data-view="after" aria-pressed="true">推荐</button>
         <button id="view-before" data-view="before" aria-pressed="false" hidden>互换前</button>
@@ -54,7 +54,7 @@
         <option value="fcfs">先到先得</option><option value="before">同轮互换前</option>
       </select></label>
     </div>
-    <p class="scene-mode" id="scene-mode">布位与移动路径示意</p>
+    <p class="scene-mode" id="scene-mode">按提单显示计划配货 · 集货布位示意</p>
   </section>
 
   <div class="view-labels" id="view-labels" hidden aria-live="polite"></div>
