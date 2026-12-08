@@ -1,6 +1,5 @@
 """HTTP acceptance checks for the release container and its synthetic example."""
 from urllib.request import Request, urlopen
-from urllib.error import URLError
 from urllib.parse import urlencode
 from time import sleep
 from uuid import uuid4
@@ -31,7 +30,7 @@ def main():
         try:
             assert "<title>航空货运配载工作台</title>" in exchange("/").decode()
             break
-        except URLError:
+        except OSError:
             sleep(.15)
     else:
         raise RuntimeError("Service did not start")
