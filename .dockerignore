@@ -1,6 +1,7 @@
 **
 !requirements.txt
 !server.py
+!workbench_data.py
 !engine/
 !engine/**
 !static/

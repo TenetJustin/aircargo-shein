@@ -22,8 +22,19 @@ python server.py
 
 浏览器打开同一地址。macOS / Linux 执行 `sh 启动工作台.sh`，Windows 执行 `启动工作台.cmd`，启动脚本会在需要时生成样例并安装依赖。
 
-## GitHub 持续交付
+## 公开托管与数据位置
 
-推送到 `main` 后，`Build and verify workbench` 会构建容器，实测导入、求解、对比、确认和导出，再发布 GitHub Container Registry 镜像。合成样例由构建过程生成，仓库中不需要保存原始 Excel 或任何本地运行记录。
+GitHub Pages 版在浏览器的独立进程里运行 Python 求解和校验。导入的 Excel、计算结果和审阅记录保存在当前浏览器，页面只从托管站点下载应用、引擎和合成样例。浏览器存储之间独立，审阅结果通过 CSV 或 JSON 导出分享。
 
-完整工作台需要 Python 后端和持久化存储。GitHub 承载源代码和镜像，访问地址由实际运行容器的内网服务器或云端容器服务提供。绑定目录 `/var/lib/air-cargo` 用于持久化。默认 Compose 仅监听本机，团队访问可在部署端接已有的私有网络或身份验证。GitHub Pages 仅提供静态资源托管，不能执行该 Python 求解服务。
+在公开 GitHub 仓库的 Pages 设置中选择 **GitHub Actions**，推送 `main` 后由 `Deploy public workbench` 发布。网页路径支持仓库子路径。首屏先显示轻量合成样例，首次导入会按需下载约 30 MB 的计算组件。部署产物不含赛方原始资料或本机历史记录。
+
+已用 Chromium 在仓库子路径下验证 3D、导入、浏览器内求解、对比、确认、刷新恢复及导出。原始题包在本机复跑得到 2,034 张全部满配，配货明细 SHA-256 与封版一致。
+
+```bash
+python -m pip install -r engine/requirements.txt
+python scripts/prepare_demo.py
+python scripts/prepare_pages.py
+python -m http.server 3000 --directory _site
+```
+
+需要集中保存上传文件或审阅状态时，可同时部署完整的容器版。 `Build and verify workbench` 会在推送后检查核心接口并发布 GitHub Container Registry 镜像。

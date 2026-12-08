@@ -15,7 +15,7 @@ RUN --mount=type=secret,id=pip_cert \
     && mkdir -p /var/lib/air-cargo \
     && chown 10001:10001 /app /var/lib/air-cargo
 
-COPY --chown=10001:10001 server.py ./
+COPY --chown=10001:10001 server.py workbench_data.py ./
 COPY --chown=10001:10001 engine/ ./engine/
 COPY --chown=10001:10001 static/ ./static/
 COPY --chown=10001:10001 scripts/prepare_demo.py ./scripts/prepare_demo.py

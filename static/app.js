@@ -1,4 +1,5 @@
 import {buildYard} from './yard.js';
+import {request,exportLinks} from './api.js';
 
 const $ = (id) => document.getElementById(id);
 const norm = value => String(value ?? '');
@@ -12,12 +13,6 @@ const model={run:null,index:null,scene:null,selected:null,view:'after',node:'swa
 let interval, roundRequest=0, toastTimer;
 const yard=buildYard($('scene-model'),selectBill);
 
-async function request(url, args){
-  const r=await fetch(url,args);
-  const data=await r.json().catch(()=>({}));
-  if (!r.ok) throw Error(typeof data.detail==='string' ? data.detail : '请求未完成，请检查输入后重试。');
-  return data;
-}
 const runUrl= () => '/api/runs/'+model.run.id;
 const roundParams = () => new URLSearchParams({hour:model.scene.hour,warehouse:model.scene.warehouse});
 function alertUser(msg){
@@ -201,8 +196,11 @@ function drawDecision(){
     '✓ 已确认 '+(decision.version==='before'?'互换前方案':'推荐方案')+' · '+decision.id;
   $('exports').hidden=!decision||decision.version==='defer';
   if(r&&decision&&decision.version!=='defer'){
-    const url=runUrl()+'/export?'+roundParams();
-    $('export-csv').href=url;$('export-record').href=url+'&kind=json';
+    const links=exportLinks(runUrl(),roundParams());
+    $('export-csv').href=links.csv;$('export-record').href=links.record;
+    if(links.filename){
+      $('export-csv').download=links.filename+'.csv';$('export-record').download=links.filename+'.json';
+    }
   }
 }
 
