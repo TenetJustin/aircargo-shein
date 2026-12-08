@@ -27,9 +27,10 @@ def result_payload(inputs, output):
                 warehouses=sorted({r["warehouse"] for r in result.options}))
 
 
-def solve():
+def solve(method='selected'):
     results_for.cache_clear()
     OUTPUT.mkdir(parents=True, exist_ok=True)
+    (OUTPUT / "switches.csv").unlink(missing_ok=True)
     for key in ENGINE_MODULES:
         sys.modules.pop(key, None)
     original = sys.argv
@@ -39,7 +40,7 @@ def solve():
             ("核验交付.py", ["--result-dir", str(OUTPUT)]),
         ):
             filename = str(ROOT / "engine" / script)
-            sys.argv = [filename, "--input-dir", str(INPUT), *args]
+            sys.argv = [filename, "--input-dir", str(INPUT), "--method", method, *args]
             runpy.run_path(filename, run_name="__main__")
     finally:
         sys.argv = original

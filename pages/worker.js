@@ -7,7 +7,7 @@ const names = {bills:'提单.xlsx', stock:'每小时货源.xlsx'};
 const resultFiles = ['allocation.csv','diagnostics.csv','switches.csv','trades.jsonl','evaluation_metrics.json','verification.json'];
 let engine, currentRun;
 async function response(path) {
-  const res=await fetch(new URL(path,dataRoot));
+  const res=await fetch(new URL(path,dataRoot),{cache:'no-cache'});
   if(!res.ok)throw Error('网页计算组件加载失败，请刷新后重试。');
   return res;
 }
@@ -32,10 +32,13 @@ async function writeInputs(python, entries){
     python.FS.writeFile(input+names[entry.role],new Uint8Array(entry.data));
 }
 function collect(python){
-  return Object.fromEntries(resultFiles.map(name=>[name,python.FS.readFile(output+name)]));
+  return Object.fromEntries(resultFiles.filter(name=>python.FS.analyzePath(output+name).exists)
+    .map(name=>[name,python.FS.readFile(output+name)]));
 }
-self.onmessage=async ({data})=>{
-  const {id,type,run,entries,artifacts,scope}=data;
+let queue=Promise.resolve();
+self.onmessage=({data})=>{queue=queue.then(()=>handle(data));};
+
+async function handle({id,type,run,entries,artifacts,scope,method='selected'}){
   try {
     const python=await runtime();
     let result;
@@ -51,11 +54,14 @@ self.onmessage=async ({data})=>{
       }
     } else if(type==='solve') {
       await writeInputs(python,entries);
-      result={...JSON.parse(python.runPython('solve()')),artifacts:collect(python)};
+      python.globals.set('run_method',method);
+      result={...JSON.parse(python.runPython('solve(run_method)')),artifacts:collect(python)};
       currentRun=run;
     } else if(type==='round'){
       if(currentRun!==run){
         await writeInputs(python,entries);
+        const optional=output+'switches.csv';
+        if(!artifacts['switches.csv']&&python.FS.analyzePath(optional).exists)python.FS.unlink(optional);
         for(const [name,content] of Object.entries(artifacts)) python.FS.writeFile(output+name,content);
         python.runPython('results_for.cache_clear()');
         currentRun=run;
@@ -69,4 +75,4 @@ self.onmessage=async ({data})=>{
     currentRun=null;
     self.postMessage({id,error:String(e.message).trim().split('\n').filter(Boolean).at(-1)||'计算失败'});
   }
-};
+}

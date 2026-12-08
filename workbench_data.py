@@ -4,6 +4,7 @@ import csv
 from decimal import Decimal
 from hashlib import sha256
 from io import BytesIO
+from itertools import chain
 import json
 from zipfile import BadZipFile, ZipFile
 from openpyxl import load_workbook
@@ -62,6 +63,9 @@ def at_hour(pickup):
     return pickup[:13] + ':00'
 
 
+COMPARISONS = ('portfolio16', 'original09', 'fcfs')
+
+
 class Results:
     def __init__(self, inputs, output):
         self.rows = defaultdict(list)
@@ -86,8 +90,8 @@ class Results:
         with (output / 'diagnostics.csv').open(encoding='utf-8-sig', newline='') as handle:
             for row in csv.DictReader(handle):
                 self.reasons[row['提单号']] = row['观察到的限制']
-        bill_file = next(inputs.glob('*提单*.xlsx'))
-        stock_file = next(inputs.glob('*每小时*.xlsx'))
+        bill_file = next(inputs.rglob('*提单*.xlsx'))
+        stock_file = next(inputs.rglob('*每小时*.xlsx'))
         wb = load_workbook(bill_file, read_only=True, data_only=True)
         try:
             ws = wb['提单明细']
@@ -103,23 +107,32 @@ class Results:
         wb = load_workbook(stock_file, read_only=True, data_only=True)
         try:
             ws = wb['每小时体积_宽表']
-            for r in ws.iter_rows(min_row=2, values_only=True):
-                if r[0] is not None:
-                    self.lots[str(r[0]),str(r[2])] = dict(port=str(r[1]), grade=get_grade(r[3]))
+            rows = ws.values
+            hours = [str(h)[:16] + ':00' for h in next(rows)[5:]]
+            used = {(r[1], r[2], r[3]) for r in chain.from_iterable(chain(self.rows.values(), self.before.values()))}
+            for r in rows:
+                if r[0] is None:
+                    continue
+                source = dict(port=str(r[1]), grade=get_grade(r[3]))
+                channel, warehouse = str(r[0]), str(r[2])
+                for hour, quantity in zip(hours, r[5:]):
+                    key = channel, warehouse, hour
+                    if quantity and key in used:
+                        self.lots[key] = source
         finally:
             wb.close()
         self.snapshots = {}
-        with (output / 'switches.csv').open(encoding='utf-8-sig', newline='') as handle:
-            for r in csv.DictReader(handle):
-                self.snapshots[at_hour(r['决策时刻'])] = dict(
-                    supply=float(r['现货方量']), due=int(r['本轮到期提单数']), examined=len(json.loads(r['候选评分'])))
+        switches = output / 'switches.csv'
+        if switches.exists():
+            with switches.open(encoding='utf-8-sig', newline='') as handle:
+                for r in csv.DictReader(handle):
+                    self.snapshots[at_hour(r['决策时刻'])] = dict(
+                        supply=float(r['现货方量']), due=int(r['本轮到期提单数']), examined=len(json.loads(r['候选评分'])))
         self.options = [dict(hour=h, warehouse=w, count=len({r[0] for r in rows}),
                              swaps=len(self.trades.get((h,w), ()))) for (h,w),rows in sorted(self.rows.items())]
-        if not self.options:
-            raise ValueError('本次计算没有可审阅的配货记录')
         preferred = ('2026-10-07 00:00','475')
         self.default = (dict(hour=preferred[0],warehouse=preferred[1]) if preferred in self.trades
-                        else next((r for r in self.options if r['swaps']), self.options[0]))
+                        else next((r for r in self.options if r['swaps']), next(iter(self.options), {})))
 
 
 def get_grade(value):
@@ -139,7 +152,7 @@ def same_commitments(after, before, data):
         totals(after, lambda r: (r[0],r[2],r[4])) == totals(before, lambda r: (r[0],r[2],r[4]))
         and totals(after, lambda r: (r[1],r[2],r[3],r[4][:13])) ==
             totals(before, lambda r: (r[1],r[2],r[3],r[4][:13]))
-        and all(data.lots[r[1],r[2]]['grade'] <= data.tickets[r[0]]['grade'] for r in before)
+        and all(data.lots[r[1],r[2],r[3]]['grade'] <= data.tickets[r[0]]['grade'] for r in before)
     )
 
 
@@ -147,7 +160,7 @@ def summarize(rows, data, totals_after=None):
     by_bill = defaultdict(list)
     quantity = match = primary = 0
     for bid,ch,wh,prod,pick,n in rows:
-        lot = data.lots.get((ch,wh), {})
+        lot = data.lots[ch,wh,prod]
         order = data.tickets[bid]
         quantity += n
         match += n * (order['grade'] == lot.get('grade'))
@@ -166,7 +179,7 @@ def summarize(rows, data, totals_after=None):
 
 def round_view(data, key):
     hour, warehouse = key
-    final, baseline = data.rows[key], data.before.get(key)
+    final, baseline = data.rows.get(key, ()), data.before.get(key)
     verified = same_commitments(final, baseline, data)
     trades = data.trades.get(key, []) if verified else []
     affected = Counter()
@@ -177,4 +190,4 @@ def round_view(data, key):
                 after=summarize(final,data,affected), before=summarize(baseline,data,affected) if verified else None,
                 trades=trades, saving=sum(row['estimated_saving'] for row in trades),
                 snapshot=data.snapshots.get(hour), hard_rules=data.hard_rules,
-                enabled=['after','before'] if verified else ['after'])
+                enabled=['after','before'] if verified else ['after'] if final else [])

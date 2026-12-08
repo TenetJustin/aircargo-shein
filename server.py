@@ -1,4 +1,5 @@
 """Local, auditable F3 dispatch review service."""
+from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 import csv
 from datetime import datetime, timezone
@@ -12,7 +13,7 @@ import re
 import shutil
 import subprocess
 import sys
-from threading import RLock
+from threading import Lock, RLock
 from uuid import uuid4
 
 from fastapi import FastAPI, File, HTTPException, UploadFile
@@ -20,7 +21,7 @@ from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from workbench_data import HEADER, LIMIT, ROLES, Results, read_json, round_view, same_commitments, verify_upload
+from workbench_data import COMPARISONS, HEADER, LIMIT, ROLES, Results, read_json, round_view, same_commitments, verify_upload
 
 ROOT = Path(__file__).resolve().parent
 STORE = Path(os.environ.get('F3_WORKBENCH_STATE', ROOT / '.workbench')).resolve()
@@ -31,6 +32,7 @@ ENGINE = ROOT / 'engine'
 app = FastAPI(title='航空货运配载工作台')
 lock = RLock()
 workers = ThreadPoolExecutor(max_workers=1)
+comparison_locks = defaultdict(Lock)
 
 
 def save(path, value):
@@ -182,10 +184,36 @@ def rounds(run_id: str):
 def get_round(run_id: str, hour: str, warehouse: str):
     _, state, data = source(run_id)
     key = hour, warehouse
-    if key not in data.rows:
-        raise HTTPException(404, '该仓该轮没有配货')
     group = [d for d in state['decisions'] if (d['hour'],d['warehouse']) == key]
     return dict(round_view(data,key), decision=group[-1] if group else None)
+
+
+@app.get('/api/runs/{run_id}/compare')
+def compare_round(run_id: str, method: str, hour: str, warehouse: str):
+    if method not in COMPARISONS:
+        raise HTTPException(422, '请选择已知对照算法')
+    p, state, _ = source(run_id)
+    inputs, root = paths(p, state)
+    output = root / method
+    marker = output / 'verification.json'
+    with comparison_locks[output]:
+        if not marker.is_file():
+            output.mkdir(parents=True, exist_ok=True)
+            common = ['--input-dir', str(inputs), '--method', method]
+            try:
+                for script, args in (
+                    ('运行配载.py', ['--output-dir', str(output), '--workbench-trace', str(output / 'trades.jsonl')]),
+                    ('核验交付.py', ['--result-dir', str(output)]),
+                ):
+                    subprocess.run([sys.executable, str(ENGINE / script), *common, *args],
+                                   capture_output=True, check=True, timeout=320)
+            except (OSError, subprocess.SubprocessError) as e:
+                marker.unlink(missing_ok=True)
+                raise HTTPException(500, '对照算法未通过计算或独立核验') from e
+        checksum = read_json(marker)['allocation_sha256']
+    data = load_results(inputs, output, checksum)
+    return dict(method=method, metrics=read_json(output / 'evaluation_metrics.json'),
+                options=data.options, plan=round_view(data, (hour, warehouse))['after'])
 
 
 class Choice(BaseModel):

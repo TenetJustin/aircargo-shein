@@ -8,7 +8,17 @@ const db = new Promise((resolve, reject) => {
 let worker;
 let serial = 0;
 const incoming = new Map(), active = new Set(), runs = new Map();
-let demoData, urls=[];
+let demoData, demoComparisons, urls=[];
+const alternatives=new Map(), scopeCache=new WeakMap(), reviewQueue=new Map();
+const comparisonMethods=['portfolio16','original09','fcfs'];
+const emptyRound=scope=>({...scope,after:{bills:[],quantity:0,full:0,cap:0,match:0,primary:0},
+  before:null,trades:[],saving:0,snapshot:null,hard_rules:{},enabled:[]});
+
+async function readDemo(name) {
+  const res=await fetch(new URL('../pages-data/'+name+'.json',import.meta.url),{cache:'no-cache'});
+  if (!res.ok) throw Error('演示样例加载失败');
+  return res.json();
+}
 
 function work(type, args) {
   if (!worker) {
@@ -64,16 +74,12 @@ async function lookup(id) {
   return runs.get(id);
 }
 
-function metadata({entries,result,rounds,options,warehouses,default:initial,key,...info}) {
+function metadata({entries,result,rounds,options,warehouses,default:initial,approved,key,...info}) {
   return info;
 }
 
 async function demo() {
-  if (!demoData) {
-    const res=await fetch(new URL('../pages-data/demo.json',import.meta.url));
-    if (!res.ok) throw Error('演示样例加载失败');
-    demoData=await res.json();
-  }
+  demoData??=await readDemo('demo');
   const {files,hash,metrics}=demoData;
   const run={id:crypto.randomUUID(),demo:true,status:'solved',files,hash,metrics,revision:0,decisions:[]};
   await store(run);
@@ -116,23 +122,47 @@ const matches=(r,{hour,warehouse})=>r.hour===hour&&r.warehouse===warehouse;
 const selected=(run,scope)=>[...run.decisions].reverse().find(d=>matches(d,scope))||null;
 
 async function roundData(run,scope) {
-  const found=run.demo?(demoData||await (await fetch(new URL('../pages-data/demo.json',import.meta.url))).json()).rounds.find(r=>matches(r,scope)):
+  if(run.status!=='solved')throw Error('请先完成求解与独立核验');
+  if(run.demo) demoData??=await readDemo('demo');
+  const found=run.demo?demoData.rounds.find(r=>matches(r,scope)):
     (run.options.some(r=>matches(r,scope))?await work('round',{run:run.id,entries:run.entries,artifacts:run.result,scope}):null);
-  if (!found) throw Error('该仓该轮没有配货');
-  lastScope={run:run.id,...scope,detail:found};
-  return {...found,decision:selected(run,scope)};
+  const detail=found||emptyRound(scope);
+  scopeCache.set(run,{scope,detail});
+  return {...detail,decision:selected(run,scope)};
 }
 
-let lastScope;
+async function comparison(run,method,scope) {
+  if(run.status!=='solved'||!comparisonMethods.includes(method)) throw Error('请选择已知对照算法');
+  if(run.demo){
+    demoComparisons??=await readDemo('comparisons');
+    const candidate=demoComparisons[method];
+    return {method,metrics:candidate.metrics,options:candidate.options,
+      plan:candidate.rounds.find(r=>matches(r,scope))?.after||emptyRound(scope).after};
+  }
+  const key=run.id+':'+method;
+  if(!alternatives.has(key)){
+    const job=work('solve',{run:key,entries:run.entries,method});
+    alternatives.set(key,job);
+    job.catch(()=>alternatives.delete(key));
+  }
+  const {metrics,options,artifacts}=await alternatives.get(key);
+  const detail=options.some(r=>matches(r,scope))
+    ?await work('round',{run:key,entries:run.entries,artifacts,scope}):emptyRound(scope);
+  return {method,metrics,options,plan:detail.after};
+}
+
 async function decision(run,choice) {
   if (run.revision!==choice.revision) throw Error('已有更新的审阅记录，请刷新后确认。');
   if (!['before','after','defer'].includes(choice.version)) throw Error('无效的选择');
   if(choice.version==='defer'&&!choice.reason?.trim())throw Error('请填写暂缓原因');
-  const scope=lastScope?.run===run.id&&matches(lastScope,choice)?lastScope.detail:await roundData(run,choice);
+  const scope=await roundData(run,choice);
+  if(!scope.enabled.length)throw Error('该仓该轮没有可确认的方案');
   if(choice.version!=='defer'&&!scope.enabled.includes(choice.version))throw Error('此方案未通过同轮核验');
+  const approved=scope[choice.version];
   const record={...choice,id:crypto.randomUUID().slice(0,8),time:new Date().toISOString(),
                 operator:'本机工作台操作员',revision:run.revision+1};
-  await store({...run,revision:record.revision,decisions:[...run.decisions,record]});
+  await store({...run,revision:record.revision,approved:{...run.approved,[record.id]:approved},
+    decisions:[...run.decisions,record]});
   return {decision:record,revision:record.revision};
 }
 
@@ -146,15 +176,27 @@ export async function request(url,args={}) {
   const [,id,op]=pathname.match(/^\/api\/runs\/([^/]+)(?:\/([^/]+))?$/)||[];
   if (!id) throw Error('未知的工作台操作');
   const run=await lookup(id);
-  if (!op) return metadata(run);
+  if (!op) {
+    if(run.demo){
+      demoData??=await readDemo('demo');
+      if(run.hash!==demoData.hash)return demo();
+    }
+    return metadata(run);
+  }
   if (op==='solve') return solve(run);
   if (op==='rounds') {
-    if(run.demo&&!demoData) demoData=await (await fetch(new URL('../pages-data/demo.json',import.meta.url))).json();
+    if(run.demo) demoData??=await readDemo('demo');
     const {options,warehouses,default:initial}=run.demo?demoData:run;
     return {options,warehouses,default:initial};
   }
   if (op==='round') return roundData(run,scopeValue(searchParams));
-  if (op==='decision') return decision(run,JSON.parse(args.body));
+  if (op==='compare') return comparison(run,searchParams.get('method'),scopeValue(searchParams));
+  if (op==='decision') {
+    const job=(reviewQueue.get(id)||Promise.resolve()).catch(()=>{}).then(async()=>decision(await lookup(id),JSON.parse(args.body)));
+    reviewQueue.set(id,job);
+    try { return await job; }
+    finally { if(reviewQueue.get(id)===job)reviewQueue.delete(id); }
+  }
   throw Error('未知的工作台操作');
 }
 
@@ -162,10 +204,10 @@ const encodeCSV = values => values.map(v=>'"'+String(v).replaceAll('"','""')+'"'
 
 export function exportLinks(runUrl,params) {
   const id=runUrl.split('/').at(-1),run=runs.get(id),scope=scopeValue(params);
-  const plan=lastScope?.run===id&&matches(lastScope,scope)?lastScope.detail:null;
   const record=run&&selected(run,scope);
-  if(!plan||!record) return {};
-  const choice=record.version==='before'?plan.before:plan.after;
+  const seen=run&&scopeCache.get(run);
+  const choice=record&&(run.approved?.[record.id]||(seen&&matches(seen.scope,scope)?seen.detail[record.version]:null));
+  if(!choice) return {};
   const lines=['提单号,货源渠道,子仓,产出小时,提货时刻,配货方数'];
   for(const bill of choice.bills)for(const row of bill.lines)
     lines.push(encodeCSV([bill.id,row.channel,scope.warehouse,row.produced,row.pickup,(row.quantity/10000).toFixed(4)]));

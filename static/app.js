@@ -1,5 +1,6 @@
 import {buildYard} from './yard.js';
 import {request,exportLinks} from './api.js';
+import {grades,byGrade,shortVolume,compareLabels} from './cargo.js';
 
 const $ = (id) => document.getElementById(id);
 const norm = value => String(value ?? '');
@@ -7,11 +8,15 @@ const esc = value => norm(value).replaceAll('&','&amp;').replaceAll('<','&lt;').
 const volume = (units, digits=4) => (units/10000).toLocaleString('zh-CN',{minimumFractionDigits:digits,maximumFractionDigits:digits});
 const ratio = (a,b) => b ? (100*a/b).toFixed(2)+'%' : '—';
 const dollars = n => n.toLocaleString('zh-CN',{style:'currency',currency:'CNY'});
-const grade = ['普货','敏感普货','干电','锂电'];
+const grade = grades.map(item=>item.name);
 const labels = {after:'推荐 · 同轮货批互换',before:'基准 · 保留互换前',compare:'同一轮前后对比'};
-const model={run:null,index:null,scene:null,selected:null,view:'after',node:'swap',query:'',choice:'after'};
-let interval, roundRequest=0, toastTimer;
+const model={run:null,index:null,scene:null,selected:null,view:'after',node:'swap',query:'',choice:'after',
+  kind:'yard',method:'portfolio16',comparison:null,compareIndex:null,pending:false,playing:false};
+let interval, roundRequest=0, compareRequest=0, toastTimer, replayFrame=0, replayProgress=1;
 const yard=buildYard($('scene-model'),selectBill);
+const workspace=document.querySelector('.workspace');
+const reduced=matchMedia('(prefers-reduced-motion: reduce)');
+const emptyPlan={bills:[],quantity:0,full:0,cap:0,match:0,primary:0};
 
 const runUrl= () => '/api/runs/'+model.run.id;
 const roundParams = () => new URLSearchParams({hour:model.scene.hour,warehouse:model.scene.warehouse});
@@ -32,7 +37,7 @@ function status(){
   };
   bar.dataset.state=run?.status||'loading';
   const m=run?.metrics;
-  bar.lastElementChild.textContent=(parts[run?.status]||'正在读取工作区…')+(m?'  /  评估期 '+m.full.toLocaleString()+' / '+m.tickets.toLocaleString()+' 张满配':'');
+  bar.lastElementChild.textContent=(model.pending?'正在计算或读取对照方案…':parts[run?.status]||'正在读取工作区…')+(m?'  /  评估期 '+m.full.toLocaleString()+' / '+m.tickets.toLocaleString()+' 张满配':'');
   $('mode-tag').innerHTML='<i></i>'+(!run?'正在载入':run.demo?'样例回放':'导入回放');
   btn.hidden=!run||run.demo||run.status==='solved';
   btn.disabled=!['imported','failed'].includes(run?.status);
@@ -45,51 +50,105 @@ function chooseOptions(root, options, selected, label){
   if(options.includes(selected))root.value=selected;
 }
 
+function scopeOptions(){
+  const items=[...(model.index?.options||[]),...(model.compareIndex||[])];
+  return [...new Map(items.map(item=>[item.warehouse+' '+item.hour,item])).values()]
+    .sort((a,b)=>a.hour.localeCompare(b.hour) || a.warehouse.localeCompare(b.warehouse,'zh-CN',{numeric:true}));
+}
+
+function refreshOptions(warehouse,hour){
+  const items=scopeOptions();
+  const warehouses=[...new Set(items.map(r=>r.warehouse))].sort((a,b)=>a.localeCompare(b,'zh-CN',{numeric:true}));
+  chooseOptions($('warehouse'),warehouses,warehouse,w=>w+' 子仓');
+  const hours=items.filter(r=>r.warehouse===$('warehouse').value);
+  const target=hours.some(r=>r.hour===hour)?hour:hours[0]?.hour;
+  chooseOptions($('hour'),hours.map(r=>r.hour),target,h=>h);
+  timeline();
+}
+
 function setWarehouse(value){
-  const options=model.index?.options||[];
-  const hours=options.filter(r=>r.warehouse===value);
-  const keep=model.scene?.hour;
-  const fallback=hours.find(r=>r.swaps)||hours[0];
-  chooseOptions($('hour'),hours.map(r=>r.hour),hours.some(r=>r.hour===keep)?keep:fallback?.hour,
-    h=>h+(hours.find(r=>r.hour===h)?.swaps?' · 可对比':''));
-  if(fallback)loadRound();
+  stopPlayback();
+  refreshOptions(value,model.scene?.hour);
+  loadRound();
+}
+
+async function loadComparison(){
+  const r=model.scene;
+  const requestId=++compareRequest;
+  if(!r||model.view!=='compare')return;
+  if(model.method==='before'&&!r.before){
+    model.method='portfolio16';
+    $('compare-method').value=model.method;
+  }
+  if(model.method==='before'){
+    model.compareIndex=null;
+    model.comparison=r.before ? {plan:r.before} : null;
+    model.pending=false;status();render();
+    return;
+  }
+  const params=roundParams();
+  params.set('method',model.method);
+  model.pending=true;status();render();
+  try{
+    const result=await request(runUrl()+'/compare?'+params);
+    if(requestId!==compareRequest || r!==model.scene)return;
+    model.comparison=result;
+    model.compareIndex=result.options;
+    refreshOptions(r.warehouse,r.hour);
+  }catch(error){
+    if(requestId===compareRequest){
+      stopPlayback();
+      alertUser(error.message);
+    }
+  }finally{
+    if(requestId===compareRequest){model.pending=false;status();render();}
+  }
 }
 
 async function loadRound(){
   const active=model.run?.id;
   if(!active || !$('hour').value || !$('warehouse').value)return;
   const i=++roundRequest;
+  ++compareRequest;
+  cancelAnimationFrame(replayFrame);
   const params=new URLSearchParams({hour:$('hour').value,warehouse:$('warehouse').value});
   try{
     const result=await request(runUrl()+'/round?'+params);
     if(i!==roundRequest || active!==model.run.id)return;
     model.scene=result;
-    model.selected=result.after.bills[0]?.id||null;
+    model.comparison=null;
+    model.pending=false;
+    model.selected=result.after.bills.find(b=>b.id===model.selected)?.id||result.after.bills[0]?.id||null;
     model.choice=result.decision?.version==='before'?'before':'after';
-    if(!result.before) model.view='after';
+    if(!result.before && model.view==='before')model.view='after';
     model.node=result.trades.length?'swap':'round';
+    replayProgress=1;
+    if(model.view==='compare')await loadComparison();
+    if(i!==roundRequest)return;
+    if(!model.selected)model.selected=model.comparison?.plan.bills[0]?.id||null;
     render();
-  }catch(error){if(i===roundRequest)alertUser(error.message);}
+    if(model.playing || !reduced.matches) startMotion(true);
+  }catch(error){
+    if(i===roundRequest){stopPlayback();alertUser(error.message);}
+  }
 }
 
-async function loadWorkspace(run,target){
+async function loadWorkspace(run){
   clearTimeout(interval);
+  stopPlayback();
   ++roundRequest;
-  model.run=run;model.index=null;model.scene=null;model.selected=null;model.view='after';
+  ++compareRequest;
+  Object.assign(model,{run,index:null,scene:null,selected:null,view:'after',comparison:null,compareIndex:null,pending:false});
   localStorage.setItem('cargo-workbench-run',run.id);
   status();render();
   if(run.status==='solved'){
     const data=await request(runUrl()+'/rounds');
     if(run.id!==model.run.id)return;
     model.index=data;
-    const preferred=target||data.default;
-    chooseOptions($('warehouse'),data.warehouses,preferred.warehouse,w=>w+' 子仓');
-    const hours=data.options.filter(r=>r.warehouse===$('warehouse').value);
-    chooseOptions($('hour'),hours.map(r=>r.hour),preferred.hour,h=>h+(hours.find(x=>x.hour===h)?.swaps?' · 可对比':''));
+    refreshOptions(data.default.warehouse,data.default.hour);
     await loadRound();
   }else{
-    chooseOptions($('warehouse'),[],null,String);
-    chooseOptions($('hour'),[],null,String);
+    refreshOptions();
     if(['queued','solving','auditing'].includes(run.status))watch(run.id);
   }
 }
@@ -111,48 +170,117 @@ function currentPlan(){
   return model.view==='before' ? model.scene?.before || model.scene?.after : model.scene?.after;
 }
 
-function pickView(view){
-  if(!model.scene || (!model.scene.before && view!=='after'))return;
+function scopedBills(){
+  const primary=currentPlan()?.bills||[];
+  const extra=model.view==='compare'?(model.comparison?.plan.bills||[]):[];
+  return [...new Map([...extra,...primary].map(b=>[b.id,b])).values()]
+    .sort((a,b)=>Number(!a.shortfall)-Number(!b.shortfall) || a.due.localeCompare(b.due) || a.id.localeCompare(b.id));
+}
+
+async function pickView(view){
+  if(!model.scene || (view==='before'&&!model.scene.before))return;
+  stopPlayback();
   model.view=view;
-  if(view!=='compare')model.choice=view;
-  render();
+  if(view==='before'||view==='after'){
+    model.choice=view;
+    ++compareRequest;
+    model.pending=false;
+    status();
+    model.compareIndex=null;
+    const hour=model.scene.hour, warehouse=model.scene.warehouse;
+    refreshOptions(warehouse,hour);
+    if($('hour').value!==hour||$('warehouse').value!==warehouse){
+      await loadRound();return;
+    }
+    render();
+  }else await loadComparison();
+  if(!reduced.matches)startMotion(true);
 }
 
 function selectBill(id){
-  if(!model.scene?.after.bills.some(t=>t.id===id))return;
+  if(!scopedBills().some(t=>t.id===id))return;
   model.selected=id;
   render();
 }
 
+function timeline(){
+  const list=$('hour'),n=list.options.length;
+  const i=Math.max(0,list.selectedIndex);
+  $('timeline').max=Math.max(0,n-1);$('timeline').value=i;
+  $('timeline').disabled=n<2;
+  $('timeline').setAttribute('aria-valuetext',list.value||'无提货记录');
+  $('play-time').textContent=list.value ? list.value.slice(5)+' · '+(i+1)+'/'+n : '—';
+  $('play').disabled=!model.scene;
+  $('prev').disabled=i===0;
+  $('next').disabled=i>=n-1;
+  $('play').firstElementChild.textContent=model.playing?'Ⅱ':'▶';
+  $('play').lastElementChild.textContent=model.playing?'暂停':'播放';
+}
+
+function stopPlayback(){
+  model.playing=false;
+  cancelAnimationFrame(replayFrame);
+  timeline();
+}
+
+function startMotion(restart){
+  cancelAnimationFrame(replayFrame);
+  if(!model.scene)return;
+  if(restart||replayProgress>=1)replayProgress=0;
+  const distance=replayProgress, started=performance.now();
+  const duration=1900;
+  yard.progress(replayProgress);
+  function frame(now){
+    replayProgress=Math.min(1,distance+(now-started)/duration);
+    yard.progress(replayProgress);
+    if(replayProgress<1){replayFrame=requestAnimationFrame(frame);return;}
+    if(!model.playing)return;
+    if($('hour').selectedIndex+1>=$('hour').options.length){stopPlayback();return;}
+    $('hour').selectedIndex++;
+    loadRound();
+  }
+  replayFrame=requestAnimationFrame(frame);
+}
+
 function drawTickets(plan){
-  const bills=(plan?.bills||[]).filter(b=>(b.id+' '+b.port).toLowerCase().includes(model.query.toLowerCase()));
-  $('ticket-count').textContent=plan?.bills.length??'—';
-  $('ticket-list').innerHTML=bills.map(b=>
-    '<button type="button" class="ticket-item" data-bill="'+esc(b.id)+'" aria-current="'+(model.selected===b.id)+'"><span class="ticket-id">'+esc(b.id)+
-    '</span><span class="ticket-port">'+esc(b.port)+'</span><span class="ticket-volume">'+volume(b.allocated,2)+' 方<span class="volume-bar"><i style="width:'+Math.max(0,Math.min(100,100*b.allocated/b.cap))+'%"></i></span>'+ (b.shortfall?'部分':'满配')+'</span></button>'
-  ).join('') || '<p class="summary-note">'+(plan?'没有匹配的提单':'求解完成后显示本轮提单')+'</p>';
-  $('list-note').textContent=(plan?.bills.length||0)>8?'场景展示前 8 票及选中提单':'蓝色标记所选提单';
+  const all=scopedBills();
+  const bills=all.filter(b=>(b.id+' '+b.port).toLowerCase().includes(model.query.toLowerCase()));
+  $('ticket-count').textContent=plan?all.length:'—';
+  const planned=new Set(plan?.bills.map(b=>b.id));
+  const compared=model.comparison?.plan;
+  const alternative=new Set(compared?.bills.map(b=>b.id));
+  $('ticket-list').innerHTML=bills.map(b=>{
+    const only=model.view==='compare'&&compared
+      ?(!planned.has(b.id)?'仅对照':!alternative.has(b.id)?'仅推荐':''):'';
+    const width=b.cap?Math.max(0,Math.min(100,100*b.allocated/b.cap)):0;
+    return '<button type="button" class="ticket-item" data-bill="'+esc(b.id)+'" aria-current="'+(model.selected===b.id)+'"><span class="ticket-id">'+esc(b.id)+
+      '</span><span class="ticket-port">'+esc(b.port)+'</span><span class="ticket-volume'+(b.shortfall?' partial':'')+'">'+volume(b.allocated,2)+
+      ' 方<span class="volume-bar"><i style="width:'+width+'%"></i></span>'+ (only||(b.shortfall?'部分':'满配'))+'</span></button>';
+  }).join('') || '<p class="summary-note">'+(plan?'没有匹配的提单':'求解完成后显示本轮提单')+'</p>';
+  $('list-note').textContent=all.length>8?'3D 显示最多 8 票，包含所选提单':'点击提单定位对应集货位';
 }
 
 function drawFacts(plan){
   const rec=model.scene?.after,before=model.scene?.before;
   const bill=plan?.bills.find(t=>t.id===model.selected);
+  const other=model.view==='compare'?model.comparison?.plan.bills.find(t=>t.id===model.selected):null;
   $('audit-badge').textContent=plan?'✓ 独立核验通过':'待核验';
   $('audit-badge').className='audit-pill'+(plan?' passed':'');
   if(!plan){
+    $('metric-comparison').replaceChildren();
     $('review-summary').innerHTML='<p class="summary-note">求解完成后显示方案和核验结果。</p>';
     $('review-trades').replaceChildren();$('line-list').replaceChildren();$('line-count').textContent='';
     return;
   }
   let delta='';
-  if(model.view==='compare' && before){
+  if(model.view==='compare' && model.method==='before' && before){
     delta='<p class="summary-note">同一批次与提单承诺保持不变。主注入点 '+ratio(before.primary,before.quantity)+' → '+ratio(rec.primary,rec.quantity)+'。</p>';
   }
-  $('review-summary').innerHTML='<p class="review-label">'+esc(labels[model.view])+'</p><div class="summary-card"><div class="summary-top"><strong>'+esc(bill?.id||'本轮')+
+  $('review-summary').innerHTML='<p class="review-label">'+esc(model.view==='compare'?'推荐 × '+compareLabels[model.method]:labels[model.view])+'</p><div class="summary-card"><div class="summary-top"><strong>'+esc(bill?.id||other?.id||'本轮')+
     '</strong><span>'+esc(bill?bill.port+' · '+grade[bill.grade]:'')+'</span></div><div class="summary-metrics"><div><strong>'+volume(bill?.allocated??plan.quantity,2)+'</strong><small>已配方数（m³）</small></div><div><strong>'+
     (bill?volume(bill.cap,2):plan.full+'/'+plan.bills.length)+'</strong><small>'+(bill?'提单计划（m³）':'满配张数')+'</small></div></div>'+
     (bill?'<p class="summary-note">提货 '+esc(bill.pickup.slice(11,16))+' · '+(bill.corrected?'原表时间倒置，按 F3 规则修正。':'截止 '+esc(bill.due.slice(5,16)))+
-      (bill.shortfall?' · 缺口 '+volume(bill.shortfall,2)+' 方 · '+esc(bill.reason||'部分配货'):' · 已满配')+'</p>':'')+delta+'</div>';
+      (bill.shortfall?' · 缺口 '+volume(bill.shortfall,2)+' 方 · '+esc(bill.reason||'部分配货'):' · 已满配')+'</p>':other?'<p class="summary-note">推荐方案在本仓本轮未配此票。</p>':'')+delta+'</div>';
   const t=model.scene.trades;
   const focused=t.filter(p=>p.first===bill?.id || p.second===bill?.id);
   const top=focused.length?focused:t;
@@ -163,10 +291,25 @@ function drawFacts(plan){
         '<br>'+esc(p.second)+'：渠道 '+esc(p.right)+' → '+esc(p.left)+' · 各 '+volume(p.amount)+' 方</li>').join('')+'</ul>':'')+'</div>';
   }else $('review-trades').innerHTML='<p class="summary-note">该轮没有产生可比较的互换。</p>';
   $('line-count').textContent=bill?bill.lines.length+' 条':'';
-  $('line-list').innerHTML=(bill?.lines||[]).map(l=>{
-    const related=focused.some(t=>(String(t.left)===l.channel && t.left_hour===l.produced)||(String(t.right)===l.channel && t.right_hour===l.produced));
-    return '<div class="line-row'+(related?' related':'')+'"><span>渠道 '+esc(l.channel)+' · '+esc(l.produced.slice(5,16))+'<br>'+esc(l.port)+' · '+esc(grade[l.grade])+'</span><span>'+volume(l.quantity)+' 方</span></div>';
+  const grouped=(lines,isMain)=>lines.map(l=>{
+    const related=isMain&&focused.some(t=>(String(t.left)===l.channel && t.left_hour===l.produced)||(String(t.right)===l.channel && t.right_hour===l.produced));
+    return '<div class="line-row'+(related?' related':'')+'"><span class="grade-chip" style="--cargo:'+grades[l.grade].color+'"><i></i>'+esc(grade[l.grade])+
+      '</span><span>'+esc(l.channel)+' · '+esc(l.port)+'<br>'+esc(l.produced.slice(5,16))+'</span><span>'+volume(l.quantity)+' 方</span></div>';
   }).join('');
+  $('line-list').innerHTML=grouped(bill?.lines||[],true)
+    +(model.view==='compare'&&other?'<p class="summary-note">'+esc(compareLabels[model.method])+'</p>'+grouped(other.lines,false):'');
+  const m=model.run?.metrics, c=model.comparison?.metrics;
+  const fields=[
+    ['提单配满率',x=>ratio(x.full,x.tickets)],
+    ['敏感品完全匹配率',x=>ratio(x.exact,1)],
+    ['时效积压（小时/方）',x=>x.backlog_hours.toFixed(3)],
+    ['主注入点选择率',x=>ratio(x.main,1)],
+    ['运输成本（元）',x=>x.cost.toLocaleString('zh-CN',{maximumFractionDigits:2})]
+  ];
+  $('metric-comparison').innerHTML=m?'<section class="metric-box"><h3>评估期指标</h3><table><thead><tr><th></th><td>推荐</td>'+
+    (model.view==='compare'?'<td>对照</td>':'')+'</tr></thead><tbody>'+fields.map(([name,format])=>'<tr><th scope="row">'+name+'</th><td>'+format(m)+'</td>'+
+    (model.view==='compare'?'<td>'+(c?format(c):'—')+'</td>':'')+'</tr>').join('')+'</tbody></table></section>':'';
+
 }
 
 function drawInsight(){
@@ -189,10 +332,10 @@ function drawDecision(){
   const decision=r?.decision;
   const select=$('choice');
   chooseOptions(select,r?.enabled||[],model.choice,v=>labels[v]);
-  $('defer').disabled = $('confirm').disabled = !r;
+  $('defer').disabled = $('confirm').disabled = !r?.enabled.length;
   const output=$('decision-state');
   output.className='decision-state'+(!decision?'':decision.version==='defer'?' deferred':' confirmed');
-  output.textContent=!decision?'待人工审阅':decision.version==='defer'?'已暂缓 · '+decision.reason:
+  output.textContent=!decision?(model.view==='compare'&&model.method!=='before'?'对照结果用于试算。请选择可下发版本。':'待人工审阅'):decision.version==='defer'?'已暂缓 · '+decision.reason:
     '✓ 已确认 '+(decision.version==='before'?'互换前方案':'推荐方案')+' · '+decision.id;
   $('exports').hidden=!decision||decision.version==='defer';
   if(r&&decision&&decision.version!=='defer'){
@@ -204,33 +347,62 @@ function drawDecision(){
   }
 }
 
+function viewLabels(r,plan,other){
+  $('view-labels').hidden=!r;
+  if(!r)return;
+  const summarize=(p,name)=>{
+    const selected=scopedBills().find(t=>t.id===model.selected);
+    const assigned=p?.bills.find(b=>b.id===model.selected);
+    const a=selected?(assigned?.allocated||0):p?.quantity;
+    const b=selected?selected.cap:p?.cap;
+    return '<div><strong>'+esc(name)+'</strong><small class="'+(a<b?'shortfall':'')+'">'+
+      (!p?(model.pending?'计算中…':'本仓本轮无可用对照'):a===0&&selected?'本仓本轮 0 / '+shortVolume(b)+' m³':
+        b?shortVolume(a)+' / '+shortVolume(b)+' m³ · '+(a===b?'满配':ratio(a,b)):'本仓本轮无配货')+'</small></div>';
+  };
+  $('view-labels').classList.toggle('single',model.view!=='compare');
+  $('view-labels').innerHTML=summarize(plan,model.view==='before'?'同轮互换前':'Portfolio16 + Swap')+
+    (model.view==='compare'?summarize(other,compareLabels[model.method]):'');
+}
+
 function render(){
-  const r=model.scene,plan=currentPlan();
-  drawTickets(plan);drawFacts(plan);drawInsight();drawDecision();
-  $('stage-caption').textContent=r?r.hour+' · '+r.warehouse+' 子仓':'选择仓与轮次查看集货计划';
-  $('scene-loc').textContent=r?r.warehouse+' / 待交运区':'待交运区';
-  $('compare-overlay').hidden=model.view!=='compare';
+  const r=model.scene,plan=currentPlan(),other=model.view==='compare'?model.comparison?.plan:null;
+  drawTickets(plan);drawFacts(plan);drawInsight();drawDecision();timeline();viewLabels(r,plan,other);
   $('scene-empty').hidden=!!r;
+  $('method-label').hidden=model.view!=='compare';
+  $('method-label').querySelector('[value=before]').disabled=!r?.before;
   for(const b of document.querySelectorAll('[data-view]')){
     b.setAttribute('aria-pressed',String(b.dataset.view===model.view));
-    b.disabled=!r||b.dataset.view!=='after'&&!r.before;
+    b.disabled=!r||b.dataset.view==='before'&&!r.before;
+    if(b.dataset.view==='before')b.hidden=!r?.before;
   }
-  const stageBills=bills=>{
-    if(!bills)return [];
-    const visible=bills.slice(0,8),chosen=bills.find(b=>b.id===model.selected);
-    if(chosen&&!visible.some(b=>b.id===chosen.id))visible[7]=chosen;
-    return visible;
-  };
-  const changesBefore=new Map(),changesAfter=new Map();
-  for(const t of r?.trades||[]){
+  for(const b of document.querySelectorAll('[data-scene]')) b.setAttribute('aria-pressed',String(b.dataset.scene===model.kind));
+  const totals=p=>byGrade(p?.bills.flatMap(b=>b.lines));
+  const leftTotals=totals(plan),rightTotals=totals(other);
+  $('scene-key').innerHTML=grades.map((g,i)=>
+    '<span style="--cargo:'+g.color+'"><i></i>'+g.name+' <small>'+shortVolume(leftTotals[i])+
+    (other?' / '+shortVolume(rightTotals[i]):'')+' m³</small></span>').join('');
+  workspace.dataset.compare=String(model.view==='compare');
+  const visible=scopedBills().slice(0,8);
+  const chosen=scopedBills().find(b=>b.id===model.selected);
+  if(chosen&&!visible.some(b=>b.id===chosen.id))visible[7]=chosen;
+  const align=p=>visible.map(ref=>p?.bills.find(b=>b.id===ref.id)||{...ref,allocated:0,shortfall:ref.cap,lines:[],absent:true});
+  const swaps=r?.trades||[];
+  const changesAfter=new Map(),changesBefore=new Map();
+  for(const t of swaps){
     if(changesBefore.has(t.first)||changesBefore.has(t.second))continue;
-    const left={tone:'swap',channel:t.left,amount:t.amount};
-    const right={tone:'peer',channel:t.right,amount:t.amount};
-    changesBefore.set(t.first,left);changesBefore.set(t.second,right);
-    changesAfter.set(t.first,right);changesAfter.set(t.second,left);
+    changesBefore.set(t.first,{tone:'swap',channel:t.left,amount:t.amount});
+    changesBefore.set(t.second,{tone:'peer',channel:t.right,amount:t.amount});
+    changesAfter.set(t.first,changesBefore.get(t.second));
+    changesAfter.set(t.second,changesBefore.get(t.first));
   }
-  yard.update({before:stageBills(r?.before?.bills),after:stageBills(r?.after?.bills),view:model.view,selected:model.selected,
-    changesBefore:model.view==='after'?null:changesBefore,changesAfter:model.view==='after'?null:changesAfter});
+  yard.update({left:align(plan),right:other?align(other):[],compare:model.view==='compare',selected:model.selected,
+    kind:model.kind,hour:r?.hour,progress:replayProgress,
+    changesLeft:model.view==='before'?changesBefore:changesAfter,
+    changesRight:model.method==='before'?changesBefore:null});
+  const mode=$('scene-model').querySelector('canvas')?.dataset.mode;
+  document.querySelector('.camera-group').hidden=mode==='2d';
+  $('scene-mode').textContent=(mode==='2d'?'平面回放 · ':'')+(model.kind==='capacity'
+    ?'按提单计划方数显示 · 舱容示意':'子仓待交运区 · 布位与路径示意');
 }
 
 async function decide(version,reason=''){
@@ -244,7 +416,12 @@ async function decide(version,reason=''){
     model.run.revision=answer.revision;
     if(r.hour===model.scene?.hour && r.warehouse===model.scene?.warehouse){
       model.scene.decision=answer.decision;
-      if(version!=='defer')model.view=model.choice=version;
+      if(version!=='defer'){
+        ++compareRequest;
+        model.pending=false;
+        model.view=model.choice=version;
+        status();
+      }
       render();
     }
     alertUser(version==='defer'?'已记录暂缓原因':'方案已确认，可以导出本轮执行清单。');
@@ -286,7 +463,47 @@ $('solve').addEventListener('click',async()=>{
   catch(error){alertUser(error.message);status();}
 });
 $('warehouse').addEventListener('change',event=>setWarehouse(event.target.value));
-$('hour').addEventListener('change',loadRound);
+$('hour').addEventListener('change',()=>{stopPlayback();loadRound();});
+$('timeline').addEventListener('input',event=>{
+  stopPlayback();$('hour').selectedIndex=Number(event.target.value);loadRound();
+});
+for(const [id,offset] of [['prev',-1],['next',1]]) $(id).addEventListener('click',()=>{
+  stopPlayback();$('hour').selectedIndex+=offset;loadRound();
+});
+$('play').addEventListener('click',()=>{
+  if(model.playing){stopPlayback();return;}
+  model.playing=true;timeline();startMotion(false);
+});
+$('compare-method').addEventListener('change',async event=>{
+  stopPlayback();
+  model.method=event.target.value;
+  model.comparison=null;
+  model.compareIndex=null;
+  await loadComparison();
+  if(!reduced.matches)startMotion(true);
+});
+for(const b of document.querySelectorAll('[data-scene]')) b.addEventListener('click',()=>{
+  model.kind=b.dataset.scene;render();yard.camera('iso');
+});
+const docks=['top','left','right','bottom'];
+function setDock(key,shown){
+  $(key+'-dock').hidden=!shown;
+  document.querySelector('[data-open='+key+']').hidden=shown;
+  workspace.classList.toggle(key+'-closed',!shown);
+  yard.reframe();
+}
+for(const b of document.querySelectorAll('[data-open]')) b.addEventListener('click',()=>setDock(b.dataset.open,true));
+for(const b of document.querySelectorAll('[data-close]')) b.addEventListener('click',()=>setDock(b.dataset.close,false));
+let savedDocks;
+$('focus-toggle').addEventListener('click',event=>{
+  const button=event.currentTarget;
+  if(savedDocks){savedDocks.forEach(([key,shown])=>setDock(key,shown));savedDocks=null;}
+  else{savedDocks=docks.map(key=>[key,!$(key+'-dock').hidden]);docks.forEach(key=>setDock(key,false));}
+  button.setAttribute('aria-pressed',String(!!savedDocks));
+  button.lastElementChild.textContent=savedDocks?'恢复面板':'专注场景';
+});
+if(matchMedia('(max-width: 910px)').matches){setDock('left',false);setDock('right',false);}
+$('scene-model').addEventListener('yard-mode',render);
 $('search').addEventListener('input',event=>{model.query=event.target.value;drawTickets(currentPlan());});
 $('ticket-list').addEventListener('click',event=>{const el=event.target.closest('[data-bill]');if(el)selectBill(el.dataset.bill);});
 for(const b of document.querySelectorAll('[data-view]'))b.addEventListener('click',()=>pickView(b.dataset.view));

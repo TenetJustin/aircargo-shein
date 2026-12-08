@@ -11,76 +11,95 @@
   <script type="module" src="/assets/app.js"></script>
 </head>
 <body>
-<header class="masthead">
-  <div class="brand"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span><div><strong>航空货运配载工作台</strong><span>AIR CARGO OPERATIONS</span></div></div>
-  <div class="mast-actions"><span id="mode-tag" class="tag"><i></i> 正在载入</span><button id="open-import" class="button">＋ 导入 Excel</button></div>
-</header>
+<main class="workspace">
+  <section id="scene" class="scene" aria-label="配载场景">
+    <div id="scene-model" class="scene-model"></div>
+    <div id="scene-empty" class="scene-empty" hidden><strong>等待配载结果</strong><span>导入两份工作簿后运行配载。</span></div>
+  </section>
 
-<main class="shell">
-  <header class="work-header">
-    <div><p class="eyebrow">配载审阅</p><h1>子仓待交运区</h1></div>
-    <div class="work-actions">
-      <label>子仓<select id="warehouse" aria-label="子仓" disabled><option>—</option></select></label>
-      <label>决策小时<select id="hour" aria-label="决策小时" disabled><option>—</option></select></label>
-      <button id="solve" class="button primary" hidden>运行配载</button>
+  <header class="dock top-dock" id="top-dock">
+    <div class="top-row">
+      <div class="brand"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span><div><strong>航空货运配载工作台</strong><span id="mode-tag" class="tag">正在载入</span></div></div>
+      <div class="work-actions">
+        <label>子仓<select id="warehouse" aria-label="子仓" disabled><option>—</option></select></label>
+        <label>提货时段<select id="hour" aria-label="提货时段" disabled><option>—</option></select></label>
+      </div>
+      <div class="mast-actions">
+        <button id="solve" class="button primary" hidden>运行配载</button>
+        <button id="open-import" class="button">＋ 导入 Excel</button>
+        <button class="icon-button" data-close="top" aria-label="收起工作区" title="收起工作区">⌃</button>
+      </div>
     </div>
+    <div class="statusbar" id="statusbar" role="status" aria-live="polite"><span class="indicator"></span><span>正在读取样例…</span></div>
   </header>
 
-  <div class="statusbar" id="statusbar" role="status" aria-live="polite"><span class="indicator"></span><span>正在读取示例数据…</span></div>
+  <aside class="dock ticket-pane" id="left-dock" aria-label="本轮提单">
+    <div class="pane-header"><h2>本轮提单 <span id="ticket-count" class="count">—</span></h2><button class="icon-button" data-close="left" aria-label="收起提单列表" title="收起提单列表">‹</button></div>
+    <div class="ticket-filter"><label class="search"><span aria-hidden="true">⌕</span><input id="search" type="search" placeholder="搜索提单号或目的港" aria-label="搜索提单"></label></div>
+    <div id="ticket-list" class="ticket-list"></div>
+    <div class="pane-foot" id="list-note">选择提单定位对应集货位</div>
+  </aside>
 
-  <div class="work-grid">
-    <aside class="card ticket-pane" aria-label="本轮提单">
-      <div class="pane-header"><h2>本轮提单</h2><span id="ticket-count" class="count">—</span></div>
-      <div class="ticket-filter"><label class="search"><span aria-hidden="true">⌕</span><input id="search" type="search" placeholder="搜索提单号或目的港" aria-label="搜索提单"></label></div>
-      <div id="ticket-list" class="ticket-list"></div>
-      <div class="pane-foot"><span class="key-dot"></span><span id="list-note">蓝色标记所选提单</span></div>
-    </aside>
+  <section class="viewport-controls" aria-label="场景控制">
+    <div class="scene-toolbar">
+      <div class="segments" role="group" aria-label="场景类型"><button data-scene="yard" aria-pressed="true">集货区</button><button data-scene="capacity" aria-pressed="false">舱容</button></div>
+      <div class="segments" role="group" aria-label="方案视图">
+        <button id="view-after" data-view="after" aria-pressed="true">推荐</button>
+        <button id="view-before" data-view="before" aria-pressed="false" hidden>互换前</button>
+        <button id="view-compare" data-view="compare" aria-pressed="false" disabled>方案对比</button>
+      </div>
+      <label class="method-select" id="method-label" hidden><span class="sr-only">对照算法</span><select id="compare-method" aria-label="对照算法">
+        <option value="portfolio16">Portfolio16</option><option value="original09">固定 09 束搜索</option>
+        <option value="fcfs">先到先得</option><option value="before">同轮互换前</option>
+      </select></label>
+    </div>
+    <p class="scene-mode" id="scene-mode">布位与移动路径示意</p>
+  </section>
 
-    <section class="card center" aria-label="配载 3D 场景">
-      <div class="scene-header">
-        <div><h2>集货区</h2><span id="stage-caption">选择仓与轮次查看集货计划</span></div>
-        <div class="segments" role="group" aria-label="方案视图">
-          <button id="view-after" data-view="after" aria-pressed="true">推荐</button>
-          <button id="view-before" data-view="before" aria-pressed="false" disabled>互换前</button>
-          <button id="view-compare" data-view="compare" aria-pressed="false" disabled>前后对比</button>
-        </div>
-      </div>
-      <div id="scene" class="scene">
-        <div id="scene-model" class="scene-model"></div>
-        <div class="scene-top"><span id="scene-loc" class="spatial-label">待交运区</span><span class="spatial-label muted-label">布位示意</span></div>
-        <div id="compare-overlay" class="compare-overlay" hidden><span>互换前</span><span>互换后</span></div>
-        <div id="scene-empty" class="scene-empty" hidden><strong>等待配载结果</strong><span>导入提单和每小时货源表后运行配载。</span></div>
-        <div class="camera-group" role="group" aria-label="场景视角">
-          <button data-camera="iso" aria-label="斜俯视" title="斜俯视">◇</button><button data-camera="top" aria-label="平面视图" title="平面视图">▦</button><button data-camera="reset" aria-label="复位视角" title="复位视角">⟲</button>
-        </div>
-        <div class="scene-key"><span><i class="swatch ordinary"></i>货批</span><span><i class="swatch selected"></i>所选提单</span><span><i class="swatch changed"></i><i class="swatch changed-peer"></i>互换货批</span></div>
-      </div>
+  <div class="view-labels" id="view-labels" hidden aria-live="polite"></div>
+  <div class="camera-group" role="group" aria-label="场景视角">
+    <button data-camera="iso" aria-label="斜俯视" title="斜俯视">◇</button><button data-camera="top" aria-label="平面视图" title="平面视图">▦</button>
+    <button data-camera="reset" aria-label="复位视角" title="复位视角">⟲</button>
+  </div>
+  <nav class="dock-handles" aria-label="打开面板">
+    <button data-open="top" title="打开工作区" hidden>工作区</button><button data-open="left" title="打开提单列表" hidden>提单</button>
+    <button data-open="right" title="打开审阅详情" hidden>审阅</button><button data-open="bottom" title="打开回放与追溯" hidden>回放</button>
+  </nav>
+  <button class="focus-toggle" id="focus-toggle" aria-pressed="false" title="收起四周面板">⛶ <span>专注场景</span></button>
+
+  <aside class="dock review" id="right-dock" aria-label="方案详情">
+    <div class="pane-header"><h2>方案审阅</h2><span id="audit-badge" class="audit-pill">待核验</span><button class="icon-button" data-close="right" aria-label="收起审阅面板" title="收起审阅面板">›</button></div>
+    <div class="review-scroll">
+      <div id="review-summary"></div><div id="metric-comparison"></div><div id="review-trades"></div>
+      <details class="lines-panel" id="lines-panel"><summary>逐批配货 <span id="line-count"></span></summary><div id="line-list"></div></details>
+    </div>
+    <div class="decision-box">
+      <div id="decision-state" class="decision-state"></div>
+      <label for="choice" class="small-cap">拟采用方案</label>
+      <select id="choice" disabled></select>
+      <div class="review-actions"><button id="defer" class="button" disabled>暂缓</button><button id="confirm" class="button primary" disabled>确认采用</button></div>
+      <div id="exports" class="export-row" hidden><a id="export-csv" class="export-link">↓ 导出 CSV</a><a id="export-record" class="export-link">↓ 审阅记录</a></div>
+    </div>
+  </aside>
+
+  <section class="dock bottom-dock" id="bottom-dock" aria-label="回放与追溯">
+    <div class="bottom-header"><div class="playback" aria-label="计划回放">
+      <button id="play" class="button primary play" disabled><span aria-hidden="true">▶</span> <span>播放</span></button>
+      <button id="prev" class="icon-button" aria-label="上一轮" title="上一轮" disabled>‹</button>
+      <input id="timeline" type="range" min="0" max="0" value="0" aria-label="回放时间轴" disabled>
+      <button id="next" class="icon-button" aria-label="下一轮" title="下一轮" disabled>›</button>
+      <output id="play-time">—</output>
+    </div><button class="icon-button" data-close="bottom" aria-label="收起回放" title="收起回放">⌄</button></div>
+    <div class="bottom-body">
+      <div id="scene-key" class="scene-key" aria-label="本轮货类方量"></div>
       <nav class="steps" aria-label="计算追溯">
-        <button type="button" data-node="input" aria-pressed="false"><i></i>输入快照</button>
-        <button type="button" data-node="round" aria-pressed="false"><i></i>本轮范围</button>
-        <button type="button" data-node="plan" aria-pressed="false"><i></i>选仓结果</button>
-        <button type="button" data-node="swap" aria-pressed="false"><i></i>货批互换</button>
-        <button type="button" data-node="audit" aria-pressed="false"><i></i>独立核验</button>
+        <button type="button" data-node="input" aria-pressed="false">输入</button><button type="button" data-node="round" aria-pressed="false">范围</button>
+        <button type="button" data-node="plan" aria-pressed="false">选仓</button><button type="button" data-node="swap" aria-pressed="false">互换</button>
+        <button type="button" data-node="audit" aria-pressed="false">核验</button>
       </nav>
       <div class="scene-insight" id="insight"></div>
-    </section>
-
-    <aside class="card review" aria-label="方案详情">
-      <div class="pane-header"><h2>方案审阅</h2><span id="audit-badge" class="audit-pill">待核验</span></div>
-      <div class="review-scroll">
-        <div id="review-summary"></div>
-        <div id="review-trades"></div>
-        <details class="lines-panel" id="lines-panel"><summary>逐批配货 <span id="line-count"></span></summary><div id="line-list"></div></details>
-      </div>
-      <div class="decision-box">
-        <div id="decision-state" class="decision-state"></div>
-        <label for="choice" class="small-cap">拟采用方案</label>
-        <select id="choice" disabled><option value="after">推荐 · 同轮货批互换</option></select>
-        <div class="review-actions"><button id="defer" class="button" disabled>暂缓</button><button id="confirm" class="button primary" disabled>确认采用</button></div>
-        <div id="exports" class="export-row" hidden><a id="export-csv" class="export-link">↓ 导出 CSV</a><a id="export-record" class="export-link">↓ 审阅记录</a></div>
-      </div>
-    </aside>
-  </div>
+    </div>
+  </section>
 </main>
 
 <dialog id="import-dialog" class="drawer">

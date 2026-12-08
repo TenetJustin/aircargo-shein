@@ -92,6 +92,7 @@ def main():
     parser=argparse.ArgumentParser(description='独立复算正式原题明细与指标')
     parser.add_argument('--input-dir',type=Path,default=ROOT/'data')
     parser.add_argument('--result-dir',type=Path,default=ROOT/'results'/'official')
+    parser.add_argument('--method',choices=('selected','portfolio16','original09','fcfs'),default='selected')
     args=parser.parse_args()
     data.INPUT_DIR=args.input_dir.resolve()
     lots,tickets,warehouses=data.load()
@@ -102,7 +103,7 @@ def main():
     official,rows=evaluate(dispatch,lots,tickets,warehouses,stop)
     published=json.loads((folder/'evaluation_metrics.json').read_text(encoding='utf-8'))
     require((published['scope'],published['shock'],published['method'],published['priority'])==
-            ('full','control','selected','official'),'审核入口只接受正式原题主方案运行结果')
+            ('full','control',args.method,'official'),'运行范围、扰动或算法与审计参数不符')
     require(compare(published,official),'根据配货复算的值与指标 JSON 不一致')
     with (folder/'indicators.csv').open(encoding='utf-8-sig',newline='') as h:
         reader=csv.DictReader(h)
@@ -113,7 +114,7 @@ def main():
     mapped={INDICATORS[row['指标']]:row['数值'] for row in lines}
     require(compare(mapped,{k:official[k] for k in INDICATORS.values()}),'指标 CSV 与独立复算不符')
     process_checks={'货好后使用':0,'滚动提单可见性':0,'单次提货':0}
-    result=dict(status='通过',method='portfolio16+swap',rows=rows,hard_rules={name:0 for name in CHECKS},
+    result=dict(status='通过',method='portfolio16+swap' if args.method=='selected' else args.method,rows=rows,hard_rules={name:0 for name in CHECKS},
                 process_checks=process_checks,
                 violations=0,scope='未扰动原题',settlement=data.stamp(stop),
                 inputs={p.name:sha256(p.read_bytes()).hexdigest() for p in sorted(data.INPUT_DIR.rglob('*.xlsx'))

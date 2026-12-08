@@ -36,7 +36,7 @@ def main():
         raise RuntimeError("Service did not start")
 
     demo = post("/api/demo")
-    assert demo["metrics"]["full"] == demo["metrics"]["tickets"] == 4
+    assert (demo["metrics"]["full"], demo["metrics"]["tickets"]) == (28, 32)
     boundary = uuid4().hex
     parts = []
     for role in ("bills", "stock"):
@@ -61,6 +61,15 @@ def main():
     round_data = get(root + "/round?" + query)
     assert round_data["enabled"] == ["after", "before"], round_data["enabled"]
     assert round_data["trades"][0]["amount"] == 100000
+    assert {line["grade"] for bill in round_data["after"]["bills"] for line in bill["lines"]} == {0,1,2,3}
+    comparison = {}
+    for method in ("fcfs", "original09", "portfolio16"):
+        result = get(root + "/compare?" + query + "&method=" + method)
+        assert result["method"] == method and result["metrics"]["violations"] == 0
+        assert result["plan"]["quantity"] == round_data["after"]["quantity"]
+        comparison[method] = result
+    assert comparison["fcfs"]["metrics"]["full"] < run["metrics"]["full"]
+    assert comparison["portfolio16"]["metrics"]["cost"] > run["metrics"]["cost"]
     choice = post(root + "/decision", {"hour": scope["hour"], "warehouse": scope["warehouse"],
                                         "version": "before", "revision": run["revision"]})
     assert choice["decision"]["version"] == "before"

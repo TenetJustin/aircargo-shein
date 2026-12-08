@@ -1,12 +1,58 @@
 import * as THREE from 'three';
 import { OrbitControls } from './vendor/OrbitControls.js';
+import {grades,byGrade,shortVolume} from './cargo.js';
 
 const P = {slab:0xcdd2ce, curb:0x8e9b9e, concrete:0xe0e4e1, steel:0x657b81,
-  beam:0x465762, strip:0xe4af52, wood:0x987552, crate:0xba936d, active:0x6093c1, swap:0xe7a342, peer:0x54b1a7};
+  beam:0x465762, strip:0xe4af52, wood:0x987552, crate:0xba936d, active:0x507fa9, swap:0xe7a342, peer:0x54b1a7};
 const bays = [[-7.25,-2.35],[-2.65,-2.35],[1.95,-2.35],[6.55,-2.35],[-7.25,3.15],[-2.65,3.15],[1.95,3.15],[6.55,3.15]];
 const place = (number) => String(number+1).padStart(2,'0');
-const colorByStatus = (bill, selected) => bill?.id===selected ? P.active : P.crate;
 const parcelColor = (trade) => trade?.tone==='peer' ? P.peer : P.swap;
+
+const stable = text => Array.from(String(text),ch=>ch.charCodeAt(0)).reduce((n,c)=>(n*31+c)>>>0,0);
+const clamp = number => Math.max(0,Math.min(1,number));
+const ease = number => {const t=clamp(number);return t*t*(3-2*t);};
+const hex = color => '#'+color.toString(16).padStart(6,'0');
+
+function scopeRect(root,width,height,index,split){
+  const el=root.closest('.workspace');
+  const style=getComputedStyle(el);
+  const margin=parseFloat(style.getPropertyValue('--gutter'))||10;
+  const side=key=>el.classList.contains(key+'-closed')||width<911
+    ?margin+5:parseFloat(style.getPropertyValue('--'+key+'-width'))+2*margin;
+  const docks=['top','bottom'].map(key=>document.getElementById(key+'-dock'));
+  const top=docks[0].hidden?96:docks[0].offsetHeight+margin+76;
+  const bottom=docks[1].hidden?54:docks[1].offsetHeight+margin;
+  const left=index===1?8:side('left');
+  const right=split&&index===0?8:side('right');
+  const pane=split?Math.floor(width/2):width;
+  return {left,right,top:Math.min(top,height*.36),bottom:Math.min(bottom,height*.26),
+    width:Math.max(80,pane-left-right)};
+}
+
+function cargoGroups(bill){
+  const byType=grades.map(()=>new Map());
+  for(const row of bill.lines){
+    const grouped=byType[row.grade];
+    grouped.set(row.channel,(grouped.get(row.channel)||0)+row.quantity);
+  }
+  const groups=[];
+  byType.forEach((channels,grade)=>{
+    const sorted=[...channels].sort((a,b)=>b[1]-a[1]||String(a[0]).localeCompare(String(b[0])));
+    if(!sorted.length)return;
+    const [channel,quantity]=sorted[0];
+    groups.push({grade,channel,quantity});
+    if(sorted.length>1){
+      const [second]=sorted[1];
+      groups.push({grade,channel:second,quantity:sorted.slice(1).reduce((v,[,q])=>v+q,0),extra:sorted.length-2});
+    }
+  });
+  return groups;
+}
+
+function motion(bill,channel,hour,index){
+  const minute=hour&&bill.pickup?.slice(0,13)===hour.slice(0,13)?Number(bill.pickup.slice(14,16)):0;
+  return {offset:minute/60*.34 + Math.min(index,7)*.019, gate:stable(channel)%5};
+}
 
 export function buildYard(element, onSelect) {
   try { return new Yard(element,onSelect); }
@@ -47,6 +93,7 @@ class Yard {
       this.observer.disconnect();
       this.recovered = new PlanView(this.root,this.onSelect);
       if (this.state) this.recovered.update(this.state);
+      this.root.dispatchEvent(new Event('yard-mode'));
     });
     this.renderer.domElement.addEventListener('pointerdown',e=>{this.press=[e.clientX,e.clientY];});
     this.renderer.domElement.addEventListener('pointerup',e=>this.pick(e));
@@ -67,7 +114,11 @@ class Yard {
     structures(set);
     const stock=new THREE.Group();
     scene.add(stock);
-    return {scene,stock,targets:[]};
+    const capacity=new THREE.Group();
+    scene.add(capacity);
+    box(capacity,0,-.68,0,150,.35,150,0xbac6c7);
+    box(capacity,0,-.25,0,24.3,.45,14,0xa7b9bc);
+    return {scene,stock,targets:[],motions:[],yard:set,capacity};
   }
 
   resize(){
@@ -94,25 +145,33 @@ class Yard {
     this.pending=requestAnimationFrame(()=>{this.pending=0;this.draw();});
   }
 
-  setFrustum(camera,aspect,compare){
-    const h = Math.max(compare ? 16 : 17, 29.3/aspect);
-    camera.left=-h*aspect/2;camera.right=h*aspect/2;camera.top=h/2;camera.bottom=-h/2;
+  reframe(){if(this.recovered)this.recovered.reframe();else this.schedule();}
+
+  setFrustum(camera,width,height,{left,right,top,bottom},scale){
+    camera.left=-(width+left-right)/(2*scale);camera.right=(width-left+right)/(2*scale);
+    camera.top=(height+top-bottom)/(2*scale);camera.bottom=-(height-top+bottom)/(2*scale);
     camera.updateProjectionMatrix();
   }
 
   draw(){
     if(!this.width || this.recovered) return;
     const {width:w,height:h}=this;
-    const split=this.state?.view==='compare';
-    this.renderer.setScissorTest(split);
+    const split=this.state?.compare;
+    this.renderer.setScissorTest(!!split);
     const left=split ? Math.floor(w/2) : w;
-    this.setFrustum(this.main,left/h,split);
+    const first=scopeRect(this.root,w,h,0,split);
+    const second=split?scopeRect(this.root,w,h,1,true):first;
+    const sceneWidth=this.state?.kind==='capacity'?22:28.2;
+    const sceneHeight=this.state?.kind==='capacity'?12.5:16.8;
+    const scale=Math.min(Math.min(first.width,second.width)/sceneWidth,
+      Math.max(45,h-first.top-first.bottom)/sceneHeight);
+    this.setFrustum(this.main,left,h,first,scale);
     this.renderer.setViewport(0,0,left,h);
     this.renderer.setScissor(0,0,left,h);
     this.renderer.render(this.scenes[0].scene,this.main);
     if(split){
       this.alt.position.copy(this.main.position);this.alt.quaternion.copy(this.main.quaternion);this.alt.zoom=this.main.zoom;
-      this.setFrustum(this.alt,(w-left)/h,true);
+      this.setFrustum(this.alt,w-left,h,second,scale);
       this.renderer.setViewport(left,0,w-left,h);this.renderer.setScissor(left,0,w-left,h);
       this.renderer.render(this.scenes[1].scene,this.alt);
     }
@@ -123,11 +182,37 @@ class Yard {
     this.state=state;
     if(this.recovered){this.recovered.update(state);return;}
     for(const [index,side] of this.scenes.entries()){
-      const bills= state.view==='compare' ? (index===0 ? state.before : state.after) :
-        (state.view==='before' ? state.before : state.after);
+      const inYard=state.kind!=='capacity';
+      side.yard.visible=inYard;side.capacity.visible=!inYard;
+      side.scene.background.setHex(inYard?0xb4c4c7:0xc0d0d3);
       clearStock(side);
-      const usesBefore=state.view==='before'||state.view==='compare'&&index===0;
-      cargo(side,bills,state.selected,usesBefore?state.changesBefore:state.changesAfter);
+      const bills=index===0?state.left:state.right;
+      const changes=index===0?state.changesLeft:state.changesRight;
+      if(inYard) loadYard(side,bills,state.selected,changes,state.hour);
+      else loadCapacity(side,bills,state.selected,state.hour);
+    }
+    this.progress(state.progress);
+  }
+
+  progress(value){
+    this.state.progress=value;
+    if(this.recovered){this.recovered.progress(value);return;}
+    for(const side of this.scenes){
+      for(const item of side.motions){
+        const t=ease((value-item.offset)/.49);
+        if(item.capacity){
+          item.group.scale.y=Math.max(.001,t);
+          item.group.visible=t>.003;
+        }else{
+          const approach=ease(t/.70), park=ease((t-.55)/.45);
+          item.group.position.set(
+            THREE.MathUtils.lerp(item.dx, item.x, approach),
+            Math.sin(Math.PI*t)*.09,
+            THREE.MathUtils.lerp(THREE.MathUtils.lerp(-6.6,.70,ease(t/.56)),item.z,park)
+          );
+          item.group.visible=value>=item.offset;
+        }
+      }
     }
     this.schedule();
   }
@@ -136,7 +221,7 @@ class Yard {
     if(!this.press || Math.hypot(event.clientX-this.press[0],event.clientY-this.press[1])>5 || !this.width) return;
     const box=this.renderer.domElement.getBoundingClientRect();
     const {width,height}=box;
-    const split=this.state?.view==='compare';
+    const split=this.state?.compare;
     const half=split ? Math.floor(width/2) : width;
     const second=split && event.clientX-box.left>=half;
     const x=event.clientX-box.left-(second?half:0);
@@ -192,7 +277,9 @@ function tag(parent,text,x,y,z,accent){
 }
 
 function structures(g){
-  box(g,0,-1.05,0,150,.35,150,0xbac6c7);
+  box(g,0,-1.05,0,150,.35,150,0xb3c3c5);
+  const grid=new THREE.GridHelper(56,28,0x9eafb4,0xa8bbbe);
+  grid.position.y=-.867;g.add(grid);
   box(g,0,-.45,0,25.2,.85,16.4,P.curb);
   box(g,0,-.07,0,24.9,.13,16.1,P.slab);
   box(g,0,.004,-4.8,24.1,.012,4.6,P.concrete);
@@ -236,7 +323,8 @@ function structures(g){
     }
     slabLabel(g,'STG  '+place(n),x,z+1.29,.50,{wide:2.28});
   }
-  slabLabel(g,'OUTBOUND STAGING',-.80,7.06,.62,{wide:8.0,ink:'#577072'});
+  slabLabel(g,'待交运集货区 / OUTBOUND',-.80,7.06,.62,{wide:8.5,ink:'#48616c'});
+  slabLabel(g,'搬运通道',.0,.68,.56,{wide:3.8,ink:'#607c80'});
   for(const [x,z] of [[-9.85,.87],[8.1,.87],[-4.95,5.89]]){
     box(g,x,.016,z,.62,.014,.04,0x607e7f);
     for(const side of [-1,1]){
@@ -287,37 +375,106 @@ function clearStock(side){
   side.stock.traverse(o=>{
     if(o.isSprite){o.material.map.dispose();o.material.dispose();}
   });
-  side.stock.clear();side.targets.length=0;
+  side.stock.clear();side.targets.length=0;side.motions.length=0;
 }
 
-function cargo(side,bills,selected,changes){
-  for(const [j,bill] of bills.slice(0,bays.length).entries()){
-    const [x,z]=bays[j];
+function plate(group,text,x,y,z,w,d){
+  const canvas=document.createElement('canvas');
+  canvas.width=192;canvas.height=75;
+  const c=canvas.getContext('2d');
+  c.fillStyle='#f1f6ee';c.fillRect(0,0,192,75);
+  c.fillStyle='#2a3b42';c.font='700 37px sans-serif';c.textAlign='center';c.textBaseline='middle';
+  c.fillText(text,96,39,178);
+  const texture=new THREE.CanvasTexture(canvas);texture.colorSpace=THREE.SRGBColorSpace;
+  const badge=new THREE.Sprite(new THREE.SpriteMaterial({map:texture,depthTest:true,depthWrite:false}));
+  badge.scale.set(w,d,1);badge.position.set(x,y,z);badge.renderOrder=6;
+  group.add(badge);
+}
+
+function outline(g,x,z,gc){
+  for(const s of [-1,1]){
+    box(g,x+s*1.87,.027,z,.068,.014,2.8,gc);
+    box(g,x,.027,z+s*1.4,3.77,.014,.068,gc);
+  }
+}
+
+function packageStack(g,entry){
+  const {body,trim,mark}=grades[entry.grade];
+  const grade=entry.grade;
+  pallet(g,0,0,.65);
+  let target;
+  if(grade===0){
+    target=crate(g,0,.34,0,.73,.42,.68,body);
+    crate(g,.03,.67,-.055,.56,.25,.54,trim);
+  }else if(grade===1){
+    target=box(g,0,.43,0,.73,.57,.70,body);
+    box(g,0,.733,0,.76,.043,.72,trim);
+    for(const x of [-.32,0,.32]) box(g,x,.44,.358,.034,.49,.026,trim);
+  }else if(grade===2){
+    target=box(g,0,.31,0,.74,.34,.64,body);
+    box(g,0,.57,0,.74,.14,.64,trim);
+    box(g,0,.646,0,.49,.046,.49,body);
+  }else{
+    target=box(g,0,.38,0,.77,.44,.72,body);
+    box(g,0,.61,0,.84,.07,.75,trim);
+    for(const x of [-.25,.25]) box(g,x,.624,0,.06,.035,.77,0x663a36);
+  }
+  plate(g,mark+' '+String(entry.channel).slice(-6)+(entry.extra?' +'+entry.extra:''),0,.93,.16,.79,.27);
+  return target;
+}
+
+const locations=[[-1.30,-.51],[-.46,-.51],[.40,-.51],[1.24,-.51],[-1.30,.51],[-.46,.51],[.40,.51],[1.24,.51]];
+
+function loadYard(side,bills,selected,changes,hour){
+  for(const [i,bill] of bills.entries()){
+    const [x,z]=bays[i];
     const isSelected=bill.id===selected;
     const trade=changes?.get(bill.id);
-    const isChanged=!!trade;
-    const c=colorByStatus(bill,selected);
-    if(isSelected||isChanged){
-      const gc=isChanged?parcelColor(trade):0x628db6;
-      for(const s of [-1,1]){
-        box(side.stock,x+s*1.87,.027,z,.055,.014,2.8,gc);
-        box(side.stock,x,.027,z+s*1.4,3.77,.014,.062,gc);
+    if(isSelected||trade)outline(side.stock,x,z,isSelected?P.active:parcelColor(trade));
+    if(!bill.absent){
+      const groups=cargoGroups(bill);
+      for(const [j,entry] of groups.entries()){
+        const group=new THREE.Group();side.stock.add(group);
+        const target=packageStack(group,entry);
+        target.userData.bill=bill.id;side.targets.push(target);
+        const [dx,dz]=locations[groups.length===1?2:j];
+        const timing=motion(bill,entry.channel,hour,j);
+        side.motions.push({group,x:x+dx,z:z+dz,dx:-9.9+timing.gate*4.9,...timing});
       }
     }
-    const piles = Math.max(1,Math.min(4,Math.ceil(bill.allocated/65000)));
-    const pickups=[[-.70,-.37],[.64,-.37],[-.70,.66],[.64,.66]];
-    for(let i=0;i<piles;i++){
-      const [dx,dz]=pickups[i];
-      pallet(side.stock,x+dx,z+dz,.9);
-      for(let j=0;j<2+(i%2===0);j++){
-        const w=(1.05-j*.12)*.84,h=.33+(i%2)*.065,d=(.97-j*.08)*.86;
-        const useMarker=isChanged&&i===0&&j===2;
-        const item=crate(side.stock,x+dx+j*.018,.166+(j+.5)*h,z+dz,w,h,d,useMarker?parcelColor(trade):c);
-        item.userData.bill=bill.id;side.targets.push(item);
-      }
+    const label=bill.absent?'未配 · '+bill.id:bill.id;
+    if(isSelected||i<4||bill.absent)tag(side.stock,label,x,1.64,z+.66,isSelected);
+  }
+}
+
+function loadCapacity(side,bills,selected,hour){
+  const W=3.1,H=1.82,D=1.75;
+  for(const [i,bill] of bills.entries()){
+    const [x,z]=bays[i];
+    const picked=bill.id===selected, edge=picked?0x286182:0x678087;
+    box(side.stock,x,.032,z,W+.1,.065,D+.13,bill.shortfall?0xd7bca5:0xc1d6cb);
+    for(const sx of [-1,1]){
+      for(const sz of [-1,1])box(side.stock,x+sx*W/2,H/2,z+sz*D/2,.038,H,.039,edge);
+      box(side.stock,x+sx*W/2,H,z,.038,.037,D,edge);
+      box(side.stock,x,H,z+sx*D/2,W,.037,.039,edge);
     }
-    if(isSelected||isChanged||j<2) tag(side.stock,bill.id,x,2.04,z-.4,isSelected);
-    if(trade)tag(side.stock,trade.channel+'  /  '+(trade.amount/10000).toFixed(4),x,1.46,z+.46,trade.tone);
+    let base=0;
+    const group=new THREE.Group();
+    group.position.set(x,.068,z);side.stock.add(group);
+    const totals=byGrade(bill.lines);
+    for(const [j,amount] of totals.entries()){
+      if(!amount||!bill.cap)continue;
+      const h=(H-.07)*amount/bill.cap;
+      const segment=box(group,0,base+h/2,0,W-.09,Math.max(.001,h-.005),D-.09,grades[j].body);
+      segment.userData.bill=bill.id;side.targets.push(segment);
+      base+=h;
+    }
+    const hit=box(side.stock,x,.03,z,W,.06,D,edge);
+    hit.userData.bill=bill.id;side.targets.push(hit);
+    const label=shortVolume(bill.allocated)+' / '+shortVolume(bill.cap)+' m³';
+    tag(side.stock,bill.id,x,H+.57,z,picked);
+    tag(side.stock,label,x,H+.18,z+D*.20,bill.shortfall?'swap':'peer');
+    side.motions.push({group,capacity:true,...motion(bill,bill.id,hour,0)});
   }
 }
 
@@ -326,8 +483,8 @@ class PlanView {
     this.root=element;this.select=select;
     this.canvas=document.createElement('canvas');
     this.canvas.dataset.mode='2d';
-    this.canvas.setAttribute('aria-label','集货区平面图');
-    this.state={before:[],after:[],view:'after'};
+    this.canvas.setAttribute('aria-label','动态集货与舱容平面回放');
+    this.state={left:[],right:[],progress:1};
     this.root.replaceChildren(this.canvas);
     this.observer=new ResizeObserver(()=>this.draw());this.observer.observe(element);
     this.canvas.addEventListener('click',event=>{
@@ -338,36 +495,73 @@ class PlanView {
     });
   }
   update(state){this.state=state;this.draw();}
+  progress(progress){this.state.progress=progress;this.draw();}
+  reframe(){this.draw();}
   camera(){this.draw();}
   draw(){
     const w=this.root.clientWidth,h=this.root.clientHeight;
     if(!w||!h)return;
     const ratio=Math.min(2,devicePixelRatio), c=this.canvas.getContext('2d');
-    this.canvas.width=w*ratio;this.canvas.height=h*ratio;c.scale(ratio,ratio);this.hit=[];
-    const split=this.state.view==='compare';
-    c.fillStyle='#c2cece';c.fillRect(0,0,w,h);
-    const run=(xs,zs,width,view)=>{
-      const margin=Math.max(9,width*.05),size=(width-2*margin)/4, start=xs+margin, base=h*.35;
-      c.fillStyle='#e3e8e3';c.fillRect(start,h*.29,width-margin*2,h*.49);
-      c.fillStyle='#627c83';c.fillRect(start,h*.26,width-margin*2,13);
-      const bills=view==='before'?this.state.before:this.state.after;
-      for(let j=0;j<8;j++){
-        const x=start+j%4*size+2,y=base+Math.floor(j/4)*h*.216,ww=size-4,hh=h*.188;
-        c.strokeStyle='#9ba9a3';c.strokeRect(x,y,ww,hh);
-        const bill=bills[j];
-        if(!bill)continue;
-        const change=(view==='before'?this.state.changesBefore:this.state.changesAfter)?.get(bill.id);
-        for(let block=0;block<4;block++){
-          const color=block===0&&change?parcelColor(change):colorByStatus(bill,this.state.selected);
-          c.fillStyle='#'+color.toString(16).padStart(6,'0');
-          c.fillRect(x+ww*.19+(block%2)*ww*.33,y+hh*.16+Math.floor(block/2)*hh*.29,ww*.26,hh*.22);
+    if(this.canvas.width!==Math.round(w*ratio)||this.canvas.height!==Math.round(h*ratio)){
+      this.canvas.width=Math.round(w*ratio);this.canvas.height=Math.round(h*ratio);
+    }
+    c.setTransform(ratio,0,0,ratio,0,0);this.hit=[];
+    const split=this.state.compare, capacity=this.state.kind==='capacity';
+    c.fillStyle='#b4c4c7';c.fillRect(0,0,w,h);
+    c.strokeStyle='#a9bcc1';c.lineWidth=1;
+    for(let x=0;x<w;x+=24){c.beginPath();c.moveTo(x,0);c.lineTo(x,h);c.stroke();}
+    for(let y=0;y<h;y+=24){c.beginPath();c.moveTo(0,y);c.lineTo(w,y);c.stroke();}
+    const run=(xs,index,bills)=>{
+      const r=scopeRect(this.root,w,h,index,split);
+      const start=xs+r.left, width=r.width, height=h-r.top-r.bottom;
+      const gridWidth=Math.min(width,height*1.8,split?scopeRect(this.root,w,h,1-index,true).width:width);
+      const a=start+(width-gridWidth)/2, b=r.top+height*.12;
+      const columns=gridWidth<260?2:4;
+      const boxw=gridWidth/columns, boxh=height*.75/(8/columns);
+      c.fillStyle='#dce6e0';c.fillRect(a,b,gridWidth,height*.78);
+      c.fillStyle='#677e85';c.fillRect(a,b-15,gridWidth,12);
+      for(let j=0;j<5;j++){
+        c.fillStyle='#a7bec1';c.fillRect(a+(j+.15)*gridWidth/5,b-14,gridWidth/8,9);
+      }
+      const placements=[];
+      for(const [j,bill] of bills.entries()){
+        const x=a+j%columns*boxw+3, y=b+Math.floor(j/columns)*boxh+3, ww=boxw-6, hh=boxh-6;
+        const active=bill.id===this.state.selected;
+        const trade=(!capacity&&(index?this.state.changesRight:this.state.changesLeft)?.get(bill.id));
+        c.strokeStyle=active?'#366d9c':trade?hex(parcelColor(trade)):'#8fa2a3';c.lineWidth=active?2:1;
+        c.strokeRect(x,y,ww,hh);
+        if(capacity){
+          const t=ease((this.state.progress-motion(bill,bill.id,this.state.hour,0).offset)/.49);
+          let base=x+4;
+          for(const [i,amount] of byGrade(bill.lines).entries()){
+            const span=(ww-8)*t*amount/Math.max(1,bill.cap);
+            c.fillStyle=grades[i].color;c.fillRect(base,y+hh*.25,span,hh*.36);
+            base+=span;
+          }
+        }else{
+          const groups=cargoGroups(bill);
+          for(const [i,entry] of groups.entries()){
+            const {offset,gate}=motion(bill,entry.channel,this.state.hour,i);
+            if(this.state.progress<offset)continue;
+            const t=ease((this.state.progress-offset)/.49);
+            const dx=x+ww*(.08+(i%4)*.23),dy=y+hh*(.14+Math.floor(i/4)*.28);
+            placements.push({entry,x:a+(gate+.22)*gridWidth/5+(dx-a-(gate+.22)*gridWidth/5)*t,
+              y:b-9+(dy-b+9)*t,w:ww*.18,h:Math.max(7,hh*.20)});
+          }
         }
-        c.fillStyle='#223743';c.font='600 '+Math.min(12,ww/8)+'px monospace';
-        c.textAlign='center';c.fillText(ww>=85?bill.id:bill.id.slice(-6),x+ww/2,y+hh*.9);
+        c.fillStyle='#243f50';c.font='600 '+Math.max(8,Math.min(11,ww/8))+'px sans-serif';
+        c.textAlign='center';
+        c.fillText(capacity?shortVolume(bill.allocated)+' / '+shortVolume(bill.cap)+' m³':bill.id,x+ww/2,y+hh*.86,ww-4);
         this.hit.push({id:bill.id,x,y,w:ww,h:hh});
       }
+      for(const p of placements){
+        const grade=grades[p.entry.grade];
+        c.fillStyle=grade.color;c.fillRect(p.x,p.y,p.w,p.h);
+        c.fillStyle='#fff';c.font='600 '+Math.min(12,p.w*.66,p.h*.8)+'px sans-serif';
+        c.textAlign='center';c.fillText(grade.mark,p.x+p.w/2,p.y+p.h*.72);
+      }
     };
-    run(0,0,split?w/2:w,split?'before':this.state.view);
-    if(split)run(w/2,0,w/2,'after');
+    run(0,0,this.state.left);
+    if(split)run(Math.floor(w/2),1,this.state.right);
   }
 }
