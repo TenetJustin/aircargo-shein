@@ -1,7 +1,7 @@
 import {buildYard} from './yard.js';
 import {request,exportLinks} from './api.js';
 import {grades,byGrade,shortVolume,compareLabels} from './cargo.js';
-import {FRAME_SECONDS,FRAME_MS,eventClock,inventoryAt,pickupEvents} from './replay.js';
+import {FRAME_MS,frameTime,eventClock,inventoryAt,pickupEvents,stagedAt} from './replay.js';
 
 const $ = (id) => document.getElementById(id);
 const norm = value => String(value ?? '');
@@ -263,11 +263,18 @@ function startMotion(restart){
 let replayLedger=[];
 function drawReplayClock(){
   const r=model.scene, output=$('play-time');
-  const seconds=replayProgress*FRAME_SECONDS;
+  const seconds=frameTime(replayProgress);
   const stamp=r?eventClock(r.hour,model.kind==='yard'?0:seconds):'—';
   if(output.value!==stamp)output.value=stamp;
   if(!replayLedger.length)return;
-  const quantities=replayLedger.map(({stock,events,planned})=>model.kind==='replay'?inventoryAt(stock,events,seconds):planned);
+  const replay=model.kind==='replay';
+  const quantities=replayLedger.map(({stock,events,planned})=>replay?inventoryAt(stock,events,seconds):planned);
+  const staged=$('staging-volume');
+  if(replay&&staged){
+    const waiting=replayLedger.map(({events})=>shortVolume(stagedAt(events,seconds).reduce((sum,amount)=>sum+amount,0)));
+    const text='待提货 '+waiting.join(' / ')+' m³';
+    if(staged.textContent!==text)staged.textContent=text;
+  }
   for(const [grade,element] of [...$('scene-key').querySelectorAll('small')].entries()){
     const text=quantities.map(amounts=>shortVolume(amounts[grade])).join(' / ')+' m³';
     if(element.textContent!==text)element.textContent=text;
@@ -436,13 +443,17 @@ function render(){
     if(b.dataset.view==='before')b.hidden=!r?.before;
   }
   for(const b of document.querySelectorAll('[data-scene]')) b.setAttribute('aria-pressed',String(b.dataset.scene===model.kind));
-  const ledger=(p,stock)=>({stock,events:pickupEvents(p.bills),planned:byGrade(p.bills.flatMap(bill=>bill.lines))});
+  const ledger=(p,stock)=>{
+    const lines=p.bills.flatMap(bill=>bill.lines);
+    return {stock,events:pickupEvents(p.bills),planned:byGrade(lines),
+      stagedArrivals:byGrade(lines.filter(line=>line.ready?.slice(0,16)===r.hour))};
+  };
   replayLedger=r?[ledger(plan,r.stock)]:[];
   if(other)replayLedger.push(ledger(other,model.comparison.stock));
   const legend=model.kind==='replay'?'当前现货':'计划配货';
   $('scene-key').setAttribute('aria-label',legend+'方量');
   $('scene-key').innerHTML=r?'<span class="stock-legend-title">'+legend+(other?'（推荐 / 对照）':'')+'</span>'+
-    grades.map(g=>'<span style="--cargo:'+g.color+'"><i></i>'+g.name+' <small></small></span>').join(''):'';
+    (model.kind==='replay'?'<span id="staging-volume"></span>':'')+grades.map(g=>'<span style="--cargo:'+g.color+'"><i></i>'+g.name+' <small></small></span>').join(''):'';
   drawReplayClock();
   if($('metrics-dialog').open)drawMetrics();
   workspace.dataset.compare=String(model.view==='compare');
@@ -468,7 +479,7 @@ function render(){
   document.querySelector('.camera-group').hidden=mode==='2d';
   const descriptions={
     yard:'按提单显示计划配货 · 集货布位示意',
-    replay:'货好入库 → 计划提货 · 搬运路线示意',
+    replay:'集货位存放 → 叉车提货 · 布位与搬运示意',
     capacity:'按提单计划方数显示 · 舱容示意'
   };
   $('scene-mode').textContent=(mode==='2d'?'平面示意 · ':'')+descriptions[model.kind];
