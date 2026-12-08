@@ -215,7 +215,7 @@ dialog::backdrop { background: #1e344a30; }
   .bottom-closed .camera-group { bottom: 54px; }
 }
 @media(max-width: 650px) {
-  .workspace { --top-space: 121px; --bottom-space: 190px; }
+  .workspace { --top-space: 144px; --bottom-space: 190px; }
   .top-row { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 5px; }
   .top-row .work-actions { grid-row: 2; grid-column: 1 / -1; justify-self: start; }
   .top-row .brand { gap: 4px; padding-inline: 5px; }
