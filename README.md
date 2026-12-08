@@ -38,3 +38,8 @@ python -m http.server 3000 --directory _site
 ```
 
 需要集中保存上传文件或审阅状态时，可同时部署完整的容器版。 `Build and verify workbench` 会在推送后检查核心接口。在 `main` 手动运行该工作流可额外发布 GitHub Container Registry 镜像。
+
+
+## 许可与商业使用
+
+项目自有代码采用 [PolyForm Noncommercial 1.0.0](LICENSE)。商业使用须取得单独书面授权，详见 [商业授权说明](COMMERCIAL-LICENSING.md) 和 [版权声明](NOTICE)。

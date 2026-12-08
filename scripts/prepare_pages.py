@@ -62,6 +62,8 @@ def main():
     source = source.replace("每次导入形成独立的输入版本。", "导入文件与审阅记录保存在当前浏览器。首次导入需加载计算引擎。")
     (SITE/"index.html").write_text(source, encoding="utf-8")
     (SITE/".nojekyll").touch()
+    for name in ("LICENSE", "NOTICE", "COMMERCIAL-LICENSING.md"):
+        shutil.copy2(ROOT/name, SITE/name)
     payload = result_payload(SAMPLES, DEMO)
     payload["files"] = []
     for role, pattern in (("bills","*提单*.xlsx"), ("stock","*每小时*.xlsx")):
