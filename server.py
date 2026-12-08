@@ -137,7 +137,9 @@ def sample_metadata():
 def download_sample(role: str):
     if role not in ROLES:
         raise HTTPException(404)
-    sample = next(SAMPLE.glob('提单*.xlsx' if role == 'bills' else '*每小时*.xlsx'))
+    sample = next(SAMPLE.glob('*提单*.xlsx' if role == 'bills' else '*每小时*.xlsx'), None)
+    if sample is None:
+        raise HTTPException(503, '示例工作簿尚未生成')
     return FileResponse(sample, filename=sample.name, media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
 
 
