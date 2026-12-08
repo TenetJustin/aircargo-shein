@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from './vendor/OrbitControls.js';
 import {grades,byGrade,shortVolume} from './cargo.js';
+import {FRAME_SECONDS,TRANSIT_SECONDS,eventSeconds,inventoryAt} from './replay.js';
 
 const P = {slab:0xcdd2ce, curb:0x8e9b9e, concrete:0xe0e4e1, steel:0x657b81,
   beam:0x465762, strip:0xe4af52, wood:0x987552, crate:0xba936d, active:0x507fa9, swap:0xe7a342, peer:0x54b1a7};
@@ -8,7 +9,6 @@ const bays = [[-7.25,-2.35],[-2.65,-2.35],[1.95,-2.35],[6.55,-2.35],[-7.25,3.15]
 const place = (number) => String(number+1).padStart(2,'0');
 const parcelColor = (trade) => trade?.tone==='peer' ? P.peer : P.swap;
 
-const stable = text => Array.from(String(text),ch=>ch.charCodeAt(0)).reduce((n,c)=>(n*31+c)>>>0,0);
 const clamp = number => Math.max(0,Math.min(1,number));
 const ease = number => {const t=clamp(number);return t*t*(3-2*t);};
 const hex = color => '#'+color.toString(16).padStart(6,'0');
@@ -49,9 +49,18 @@ function cargoGroups(bill){
   return groups;
 }
 
-function motion(bill,channel,hour,index){
-  const minute=hour&&bill.pickup?.slice(0,13)===hour.slice(0,13)?Number(bill.pickup.slice(14,16)):0;
-  return {offset:minute/60*.34 + Math.min(index,7)*.019, gate:stable(channel)%5};
+const binX=[-8.7,-3.0,3.0,8.7];
+
+function onRoute(path,progress){
+  const position=clamp(progress)* (path.length-1);
+  const index=Math.min(path.length-2,Math.floor(position));
+  const [x,z]=path[index], [nextX,nextZ]=path[index+1];
+  const mix=ease(position-index);
+  return [x+(nextX-x)*mix,z+(nextZ-z)*mix,Math.atan2(x-nextX,z-nextZ)];
+}
+
+function stockLevel(ledger,seconds){
+  return ledger?inventoryAt(ledger.stock,ledger.events,seconds):[0,0,0,0];
 }
 
 export function buildYard(element, onSelect) {
@@ -118,7 +127,7 @@ class Yard {
     scene.add(capacity);
     box(capacity,0,-.68,0,150,.35,150,0xe9eef0);
     box(capacity,0,-.25,0,24.3,.45,14,0xd8e2e6);
-    return {scene,stock,targets:[],motions:[],yard:set,capacity};
+    return {scene,stock,targets:[],motions:[],racks:[],yard:set,capacity};
   }
 
   resize(){
@@ -188,8 +197,11 @@ class Yard {
       clearStock(side);
       const bills=index===0?state.left:state.right;
       const changes=index===0?state.changesLeft:state.changesRight;
-      if(inYard) loadYard(side,bills,state.selected,changes,state.hour);
-      else loadCapacity(side,bills,state.selected,state.hour);
+      const ledger=state.ledgers[index];
+      if(inYard){
+        addStock(side,ledger);
+        loadYard(side,bills,state.selected,changes);
+      }else loadCapacity(side,bills,state.selected);
     }
     this.progress(state.progress);
   }
@@ -197,20 +209,25 @@ class Yard {
   progress(value){
     this.state.progress=value;
     if(this.recovered){this.recovered.progress(value);return;}
-    for(const side of this.scenes){
+    const seconds=value*FRAME_SECONDS;
+    for(const [index,side] of this.scenes.entries()){
+      const ledger=this.state.ledgers[index];
+      const balances=stockLevel(ledger,seconds);
+      side.racks.forEach(({blocks,capacity},grade)=>{
+        const active=balances[grade]>0?Math.ceil(blocks.length*balances[grade]/capacity):0;
+        blocks.forEach((item,i)=>{item.visible=i<active;});
+      });
       for(const item of side.motions){
-        const t=ease((value-item.offset)/.49);
+        const progress=(seconds-item.time)/item.duration;
         if(item.capacity){
+          const t=ease(progress);
           item.group.scale.y=Math.max(.001,t);
           item.group.visible=t>.003;
         }else{
-          const approach=ease(t/.70), park=ease((t-.55)/.45);
-          item.group.position.set(
-            THREE.MathUtils.lerp(item.dx, item.x, approach),
-            Math.sin(Math.PI*t)*.09,
-            THREE.MathUtils.lerp(THREE.MathUtils.lerp(-6.6,.70,ease(t/.56)),item.z,park)
-          );
-          item.group.visible=value>=item.offset;
+          const [x,z,heading]=onRoute(item.path,progress);
+          item.group.position.set(x,0,z);
+          item.group.rotation.y=heading;
+          item.group.visible=progress>=0&&progress<1;
         }
       }
     }
@@ -228,7 +245,8 @@ class Yard {
     const hit=new THREE.Raycaster();
     hit.setFromCamera(new THREE.Vector2(x/(second?width-half:half)*2-1,-(event.clientY-box.top)/height*2+1),
       second?this.alt:this.main);
-    const item=hit.intersectObjects(this.scenes[second?1:0].targets,false)[0]?.object;
+    const active=this.scenes[second?1:0].targets.filter(o=>o.visible&&o.parent.visible);
+    const item=hit.intersectObjects(active,false)[0]?.object;
     if(item?.userData.bill) this.onSelect(item.userData.bill);
   }
 }
@@ -354,8 +372,8 @@ function rack(g,x,z){
   }
 }
 
-function forklift(parent,x,z){
-  const g=new THREE.Group();g.position.set(x,0,z);g.rotation.y=-.85;parent.add(g);
+function forklift(parent,x,z,heading=-.85){
+  const g=new THREE.Group();g.position.set(x,0,z);g.rotation.y=heading;parent.add(g);
   box(g,0,.35,0,.72,.49,1.15,0xc9943d);
   box(g,0,.573,.16,.63,.46,.53,0xd5a14c);
   box(g,0,.78,-.12,.38,.13,.36,0x435056);
@@ -369,13 +387,15 @@ function forklift(parent,x,z){
     box(g,u*.22,.13,-.95,.075,.047,.83,0x536368);
   }
   box(g,0,1.36,-.047,.61,.07,.71,0x394d52);
+  return g;
 }
 
 function clearStock(side){
   side.stock.traverse(o=>{
     if(o.isSprite){o.material.map.dispose();o.material.dispose();}
+    if(o.userData.disposeMaterial)o.material.dispose();
   });
-  side.stock.clear();side.targets.length=0;side.motions.length=0;
+  side.stock.clear();side.targets.length=0;side.motions.length=0;side.racks.length=0;
 }
 
 function plate(group,text,x,y,z,w,d){
@@ -423,9 +443,29 @@ function packageStack(g,entry){
   return target;
 }
 
-const locations=[[-1.30,-.51],[-.46,-.51],[.40,-.51],[1.24,-.51],[-1.30,.51],[-.46,.51],[.40,.51],[1.24,.51]];
+function addStock(side,ledger){
+  if(!ledger)return;
+  for(const [i,grade] of grades.entries()){
+    const x=binX[i],z=-5.55;
+    const capacity=Math.max(1,(ledger.stock?.opening[i]||0)+(ledger.stock?.arrivals[i]||0));
+    const platform=new THREE.Group();
+    platform.position.set(x,0,z);side.stock.add(platform);
+    box(platform,0,.025,0,2.90,.049,1.13,grade.trim);
+    const blocks=Array.from({length:4},(_,index)=>
+      box(platform,-.97+index*.65,.33,0,.55,.56,.77,grade.body));
+    tag(platform,grade.name,0,1.09,0,false);
+    side.racks.push({blocks,capacity});
+    if(!ledger.stock?.arrivals[i])continue;
+    const carrier=new THREE.Group();
+    side.stock.add(carrier);
+    forklift(carrier,0,0,0);
+    box(carrier,0,.34,-1,.67,.48,.57,grade.body);
+    side.motions.push({group:carrier,time:0,duration:TRANSIT_SECONDS*.65,
+      path:[[x,-7.14],[x,-5.90]]});
+  }
+}
 
-function loadYard(side,bills,selected,changes,hour){
+function loadYard(side,bills,selected,changes){
   for(const [i,bill] of bills.entries()){
     const [x,z]=bays[i];
     const isSelected=bill.id===selected;
@@ -433,21 +473,35 @@ function loadYard(side,bills,selected,changes,hour){
     if(isSelected||trade)outline(side.stock,x,z,isSelected?P.active:parcelColor(trade));
     if(!bill.absent){
       const groups=cargoGroups(bill);
+      const mover=new THREE.Group();
+      side.stock.add(mover);
+      forklift(mover,0,0,0);
+      const cart=new THREE.Group();
+      cart.position.set(0,.06,-1.02);
+      mover.add(cart);
+      box(cart,0,.075,0,1.32,.119,.90,0x69787b);
       for(const [j,entry] of groups.entries()){
-        const group=new THREE.Group();side.stock.add(group);
-        const target=packageStack(group,entry);
+        const cols=Math.min(4,groups.length);
+        const parcel=new THREE.Group();
+        parcel.scale.setScalar(.48);
+        parcel.position.set(((j%cols)-(cols-1)/2)*.34,.15+Math.floor(j/cols)*.38,0);
+        cart.add(parcel);
+        const target=packageStack(parcel,entry);
         target.userData.bill=bill.id;side.targets.push(target);
-        const [dx,dz]=locations[groups.length===1?2:j];
-        const timing=motion(bill,entry.channel,hour,j);
-        side.motions.push({group,x:x+dx,z:z+dz,dx:-9.9+timing.gate*4.9,...timing});
       }
+      const origin=binX[groups[0].grade], lane=z<0?-3.65:.69, exit=x<0?-11.1:11.1;
+      side.motions.push({group:mover,time:eventSeconds(bill.pickup),duration:TRANSIT_SECONDS,
+        path:[[origin,-5.06],[origin,lane],[x,lane],[x,z],[x,lane],[exit,lane],[exit,-7.25]]});
+      const hit=box(side.stock,x,.018,z,3.65,.008,2.72,0xdce3e0);
+      hit.castShadow=false;hit.material=hit.material.clone();hit.material.colorWrite=false;hit.material.depthWrite=false;
+      hit.userData.bill=bill.id;hit.userData.disposeMaterial=true;side.targets.push(hit);
     }
-    const label=bill.absent?'未配 · '+bill.id:bill.id;
+    const label=bill.absent?'本仓无提货':bill.pickup.slice(11,16)+' · '+bill.id;
     if(isSelected||i<4||bill.absent)tag(side.stock,label,x,1.64,z+.66,isSelected);
   }
 }
 
-function loadCapacity(side,bills,selected,hour){
+function loadCapacity(side,bills,selected){
   const W=3.1,H=1.82,D=1.75;
   for(const [i,bill] of bills.entries()){
     const [x,z]=bays[i];
@@ -474,7 +528,8 @@ function loadCapacity(side,bills,selected,hour){
     const label=shortVolume(bill.allocated)+' / '+shortVolume(bill.cap)+' m³';
     tag(side.stock,bill.id,x,H+.57,z,picked);
     tag(side.stock,label,x,H+.18,z+D*.20,bill.shortfall?'swap':'peer');
-    side.motions.push({group,capacity:true,...motion(bill,bill.id,hour,0)});
+    if(bill.lines.length)side.motions.push({group,capacity:true,time:eventSeconds(bill.pickup),duration:TRANSIT_SECONDS});
+    else group.visible=false;
   }
 }
 
@@ -507,6 +562,7 @@ class PlanView {
     }
     c.setTransform(ratio,0,0,ratio,0,0);this.hit=[];
     const split=this.state.compare, capacity=this.state.kind==='capacity';
+    const seconds=this.state.progress*FRAME_SECONDS;
     c.fillStyle='#eef3f5';c.fillRect(0,0,w,h);
     c.strokeStyle='#dce7eb';c.lineWidth=1;
     for(let x=0;x<w;x+=24){c.beginPath();c.moveTo(x,0);c.lineTo(x,h);c.stroke();}
@@ -523,6 +579,14 @@ class PlanView {
       for(let j=0;j<5;j++){
         c.fillStyle='#a7bec1';c.fillRect(a+(j+.15)*gridWidth/5,b-14,gridWidth/8,9);
       }
+      const balances=stockLevel(this.state.ledgers?.[index],seconds);
+      if(!capacity){
+        for(const [i,amount] of balances.entries()){
+          if(!amount)continue;
+          const x=a+i*gridWidth/4+5;
+          c.fillStyle=grades[i].color;c.fillRect(x,b-12,Math.max(2,gridWidth/4-10),6);
+        }
+      }
       const placements=[];
       for(const [j,bill] of bills.entries()){
         const x=a+j%columns*boxw+3, y=b+Math.floor(j/columns)*boxh+3, ww=boxw-6, hh=boxh-6;
@@ -531,7 +595,7 @@ class PlanView {
         c.strokeStyle=active?'#366d9c':trade?hex(parcelColor(trade)):'#8fa2a3';c.lineWidth=active?2:1;
         c.strokeRect(x,y,ww,hh);
         if(capacity){
-          const t=ease((this.state.progress-motion(bill,bill.id,this.state.hour,0).offset)/.49);
+          const t=bill.lines.length?ease((seconds-eventSeconds(bill.pickup))/TRANSIT_SECONDS):0;
           let base=x+4;
           for(const [i,amount] of byGrade(bill.lines).entries()){
             const span=(ww-8)*t*amount/Math.max(1,bill.cap);
@@ -540,13 +604,14 @@ class PlanView {
           }
         }else{
           const groups=cargoGroups(bill);
-          for(const [i,entry] of groups.entries()){
-            const {offset,gate}=motion(bill,entry.channel,this.state.hour,i);
-            if(this.state.progress<offset)continue;
-            const t=ease((this.state.progress-offset)/.49);
-            const dx=x+ww*(.08+(i%4)*.23),dy=y+hh*(.14+Math.floor(i/4)*.28);
-            placements.push({entry,x:a+(gate+.22)*gridWidth/5+(dx-a-(gate+.22)*gridWidth/5)*t,
-              y:b-9+(dy-b+9)*t,w:ww*.18,h:Math.max(7,hh*.20)});
+          const progress=groups.length?(seconds-eventSeconds(bill.pickup))/TRANSIT_SECONDS:1;
+          if(progress>=0&&progress<1){
+            for(const [i,entry] of groups.entries()){
+              const dock=a+(entry.grade+.5)*gridWidth/4;
+              const dx=x+ww*(.09+(i%4)*.22),dy=y+hh*(.15+Math.floor(i/4)*.25);
+              const [px,py]=onRoute([[dock,b-7],[dx,dy],[a+gridWidth,b-8]],progress);
+              placements.push({entry,x:px,y:py,w:ww*.17,h:Math.max(7,hh*.18)});
+            }
           }
         }
         c.fillStyle='#243f50';c.font='600 '+Math.max(8,Math.min(11,ww/8))+'px sans-serif';

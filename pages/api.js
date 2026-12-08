@@ -12,7 +12,7 @@ let demoData, demoComparisons, urls=[];
 const alternatives=new Map(), scopeCache=new WeakMap(), reviewQueue=new Map();
 const comparisonMethods=['portfolio16','original09','fcfs'];
 const emptyRound=scope=>({...scope,after:{bills:[],quantity:0,full:0,cap:0,match:0,primary:0},
-  before:null,trades:[],saving:0,snapshot:null,hard_rules:{},enabled:[]});
+  before:null,stock:{opening:[0,0,0,0],arrivals:[0,0,0,0]},trades:[],saving:0,snapshot:null,hard_rules:{},enabled:[]});
 
 async function readDemo(name) {
   const res=await fetch(new URL('../pages-data/'+name+'.json',import.meta.url),{cache:'no-cache'});
@@ -136,8 +136,8 @@ async function comparison(run,method,scope) {
   if(run.demo){
     demoComparisons??=await readDemo('comparisons');
     const candidate=demoComparisons[method];
-    return {method,metrics:candidate.metrics,options:candidate.options,
-      plan:candidate.rounds.find(r=>matches(r,scope))?.after||emptyRound(scope).after};
+    const detail=candidate.rounds.find(r=>matches(r,scope))||emptyRound(scope);
+    return {method,metrics:candidate.metrics,options:candidate.options,plan:detail.after,stock:detail.stock};
   }
   const key=run.id+':'+method;
   if(!alternatives.has(key)){
@@ -146,9 +146,8 @@ async function comparison(run,method,scope) {
     job.catch(()=>alternatives.delete(key));
   }
   const {metrics,options,artifacts}=await alternatives.get(key);
-  const detail=options.some(r=>matches(r,scope))
-    ?await work('round',{run:key,entries:run.entries,artifacts,scope}):emptyRound(scope);
-  return {method,metrics,options,plan:detail.after};
+  const detail=await work('round',{run:key,entries:run.entries,artifacts,scope});
+  return {method,metrics,options,plan:detail.after,stock:detail.stock};
 }
 
 async function decision(run,choice) {
@@ -186,6 +185,10 @@ export async function request(url,args={}) {
   if (op==='solve') return solve(run);
   if (op==='rounds') {
     if(run.demo) demoData??=await readDemo('demo');
+    else if(run.status==='solved'&&!run.timelineVersion){
+      Object.assign(run,await work('index',{run:run.id,entries:run.entries,artifacts:run.result}));
+      await store(run);
+    }
     const {options,warehouses,default:initial}=run.demo?demoData:run;
     return {options,warehouses,default:initial};
   }

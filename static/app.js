@@ -1,6 +1,7 @@
 import {buildYard} from './yard.js';
 import {request,exportLinks} from './api.js';
-import {grades,byGrade,shortVolume,compareLabels} from './cargo.js';
+import {grades,shortVolume,compareLabels} from './cargo.js';
+import {FRAME_SECONDS,FRAME_MS,eventClock,inventoryAt,pickupEvents} from './replay.js';
 
 const $ = (id) => document.getElementById(id);
 const norm = value => String(value ?? '');
@@ -33,11 +34,13 @@ function status(){
     solving:'正在逐小时回放货好和提货，计算推荐方案。',
     auditing:'配载已完成，正在用原始 Excel 独立核验。',
     failed:'计算未通过。'+(run?.error?' '+run.error:''),
-    solved:run?.demo?'合成样例 · 已完成独立核验':'导入数据已求解并通过独立核验'
+    solved:run?.demo?'合成样例 · 已独立核验':'导入数据 · 已独立核验'
   };
   bar.dataset.state=run?.status||'loading';
   const m=run?.metrics;
-  bar.lastElementChild.textContent=(model.pending?'正在计算或读取对照方案…':parts[run?.status]||'正在读取工作区…')+(m?'  /  评估期 '+m.full.toLocaleString()+' / '+m.tickets.toLocaleString()+' 张满配':'');
+  bar.lastElementChild.textContent=(model.pending?'正在读取对照方案…':parts[run?.status]||'正在读取工作区…')+
+    (m?' · '+m.full.toLocaleString()+'/'+m.tickets.toLocaleString()+' 张满配':'');
+  $('open-metrics').disabled=!m;
   $('mode-tag').innerHTML='<i></i>'+(!run?'正在载入':run.demo?'样例回放':'导入回放');
   btn.hidden=!run||run.demo||run.status==='solved';
   btn.disabled=!['imported','failed'].includes(run?.status);
@@ -62,7 +65,8 @@ function refreshOptions(warehouse,hour){
   chooseOptions($('warehouse'),warehouses,warehouse,w=>w+' 子仓');
   const hours=items.filter(r=>r.warehouse===$('warehouse').value);
   const target=hours.some(r=>r.hour===hour)?hour:hours[0]?.hour;
-  chooseOptions($('hour'),hours.map(r=>r.hour),target,h=>h);
+  const labels=new Map(hours.map(r=>[r.hour,r.count?r.hour:r.hour+' · 货好']));
+  chooseOptions($('hour'),hours.map(r=>r.hour),target,h=>labels.get(h));
   timeline();
 }
 
@@ -82,7 +86,7 @@ async function loadComparison(){
   }
   if(model.method==='before'){
     model.compareIndex=null;
-    model.comparison=r.before ? {plan:r.before} : null;
+    model.comparison=r.before ? {plan:r.before,stock:r.stock} : null;
     model.pending=false;status();render();
     return;
   }
@@ -116,6 +120,7 @@ async function loadRound(){
     const result=await request(runUrl()+'/round?'+params);
     if(i!==roundRequest || active!==model.run.id)return;
     model.scene=result;
+    $('ticket-list').scrollTop=0;
     model.comparison=null;
     model.pending=false;
     model.selected=result.after.bills.find(b=>b.id===model.selected)?.id||result.after.bills[0]?.id||null;
@@ -209,7 +214,7 @@ function timeline(){
   $('timeline').max=Math.max(0,n-1);$('timeline').value=i;
   $('timeline').disabled=n<2;
   $('timeline').setAttribute('aria-valuetext',list.value||'无提货记录');
-  $('play-time').textContent=list.value ? list.value.slice(5)+' · '+(i+1)+'/'+n : '—';
+  drawReplayClock();
   $('play').disabled=!model.scene;
   $('prev').disabled=i===0;
   $('next').disabled=i>=n-1;
@@ -228,11 +233,13 @@ function startMotion(restart){
   if(!model.scene)return;
   if(restart||replayProgress>=1)replayProgress=0;
   const distance=replayProgress, started=performance.now();
-  const duration=1900;
+  const duration=FRAME_MS;
   yard.progress(replayProgress);
+  drawReplayClock();
   function frame(now){
     replayProgress=Math.min(1,distance+(now-started)/duration);
     yard.progress(replayProgress);
+    drawReplayClock();
     if(replayProgress<1){replayFrame=requestAnimationFrame(frame);return;}
     if(!model.playing)return;
     if($('hour').selectedIndex+1>=$('hour').options.length){stopPlayback();return;}
@@ -240,6 +247,20 @@ function startMotion(restart){
     loadRound();
   }
   replayFrame=requestAnimationFrame(frame);
+}
+
+let replayLedger=[];
+function drawReplayClock(){
+  const r=model.scene, output=$('play-time');
+  const seconds=replayProgress*FRAME_SECONDS;
+  const stamp=r?eventClock(r.hour,seconds):'—';
+  if(output.value!==stamp)output.value=stamp;
+  if(!replayLedger.length)return;
+  const inventories=replayLedger.map(({stock,events})=>inventoryAt(stock,events,seconds));
+  for(const [grade,element] of [...$('scene-key').querySelectorAll('small')].entries()){
+    const text=inventories.map(stock=>shortVolume(stock[grade])).join(' / ')+' m³';
+    if(element.textContent!==text)element.textContent=text;
+  }
 }
 
 function drawTickets(plan){
@@ -267,7 +288,6 @@ function drawFacts(plan){
   $('audit-badge').textContent=plan?'✓ 独立核验通过':'待核验';
   $('audit-badge').className='audit-pill'+(plan?' passed':'');
   if(!plan){
-    $('metric-comparison').replaceChildren();
     $('review-summary').innerHTML='<p class="summary-note">求解完成后显示方案和核验结果。</p>';
     $('review-trades').replaceChildren();$('line-list').replaceChildren();$('line-count').textContent='';
     return;
@@ -294,22 +314,49 @@ function drawFacts(plan){
   const grouped=(lines,isMain)=>lines.map(l=>{
     const related=isMain&&focused.some(t=>(String(t.left)===l.channel && t.left_hour===l.produced)||(String(t.right)===l.channel && t.right_hour===l.produced));
     return '<div class="line-row'+(related?' related':'')+'"><span class="grade-chip" style="--cargo:'+grades[l.grade].color+'"><i></i>'+esc(grade[l.grade])+
-      '</span><span>'+esc(l.channel)+' · '+esc(l.port)+'<br>'+esc(l.produced.slice(5,16))+'</span><span>'+volume(l.quantity)+' 方</span></div>';
+      '</span><span>'+esc(l.channel)+' · '+esc(l.port)+'<br>货好 '+esc(l.ready?.slice(5,16)||'—')+'</span><span>'+volume(l.quantity)+' 方</span></div>';
   }).join('');
   $('line-list').innerHTML=grouped(bill?.lines||[],true)
     +(model.view==='compare'&&other?'<p class="summary-note">'+esc(compareLabels[model.method])+'</p>'+grouped(other.lines,false):'');
-  const m=model.run?.metrics, c=model.comparison?.metrics;
-  const fields=[
-    ['提单配满率',x=>ratio(x.full,x.tickets)],
-    ['敏感品完全匹配率',x=>ratio(x.exact,1)],
-    ['时效积压（小时/方）',x=>x.backlog_hours.toFixed(3)],
-    ['主注入点选择率',x=>ratio(x.main,1)],
-    ['运输成本（元）',x=>x.cost.toLocaleString('zh-CN',{maximumFractionDigits:2})]
-  ];
-  $('metric-comparison').innerHTML=m?'<section class="metric-box"><h3>评估期指标</h3><table><thead><tr><th></th><td>推荐</td>'+
-    (model.view==='compare'?'<td>对照</td>':'')+'</tr></thead><tbody>'+fields.map(([name,format])=>'<tr><th scope="row">'+name+'</th><td>'+format(m)+'</td>'+
-    (model.view==='compare'?'<td>'+(c?format(c):'—')+'</td>':'')+'</tr>').join('')+'</tbody></table></section>':'';
+}
 
+function drawMetrics(){
+  const m=model.run?.metrics;
+  if(!m)return;
+  const c=model.view==='compare'?model.comparison?.metrics:null;
+  const sources=model.run.demo?'合成样例':'当前导入工作簿';
+  const formatNum=(number,digits=4)=>number.toLocaleString('zh-CN',{maximumFractionDigits:digits});
+  const rows=[
+    ['提单配满率',x=>ratio(x.full,x.tickets)+'（'+formatNum(x.full)+' / '+formatNum(x.tickets)+' 张）',
+      '满配票数 ÷ 评估票数，按提单最早提货日期入组。'],
+    ['敏感品完全匹配率',x=>ratio(x.exact,1),
+      '货源和提单敏感等级完全一致的方量 ÷ 评估货源实提方量。'],
+    ['时效积压（小时/方）',x=>x.backlog_hours.toFixed(6),
+      '货好满 24 小时后累计的方小时 ÷ 评估货源产出方量。已配部分算到计划提货，未配部分算到统一结算。'],
+    ['主注入点选择率',x=>ratio(x.main,1),
+      '渠道注入点与提单目的港一致的方量 ÷ 评估货源实提方量。'],
+    ['运输成本（元）',x=>formatNum(x.cost,2),
+      '评估货源实提方量 × 产出日实际密度 × 目的港公斤单价，包机货在本模型中计 0 元。'],
+    ['未配货量（m³）',x=>formatNum(x.unshipped),
+      '评估期货源产出方量减实提方量。'],
+    ['虚仓提单数（张）',x=>formatNum(x.empty),
+      '评估提单中实际分配方量为零的票数。']
+  ];
+  $('metrics-title').textContent=model.run.demo?'合成样例指标':'F3 评估期指标';
+  const before=model.view==='before'||model.view==='compare'&&model.method==='before';
+  const header='<p class="metric-context"><strong>'+sources+'</strong> · 10 月 3 日至 17 日（含首尾）<br>'+
+    '提单按最早提货日期、货源按产出日期筛选。期外货源可参与配载，货源类指标只统计期内产出。</p>';
+  const denominators='<p class="metric-context">评估货源产出 '+formatNum(m.supply)+' m³ · 实提 '+formatNum(m.shipped)+' m³'+
+    (c?'<br>对照方案实提 '+formatNum(c.shipped)+' m³':'')+'</p>';
+  const table='<div class="metric-box"><table><thead><tr><th>指标</th><td>推荐方案</td>'+
+    (c?'<td>'+esc(compareLabels[model.method])+'</td>':'')+'</tr></thead><tbody>'+
+    rows.map(([name,format])=>'<tr><th scope="row">'+name+'</th><td>'+format(m)+'</td>'+
+    (c?'<td>'+format(c)+'</td>':'')+'</tr>').join('')+'</tbody></table></div>';
+  const rules='<details class="metric-rules"><summary>计算公式</summary><dl>'+
+    rows.map(([name,,formula])=>'<dt>'+name+'</dt><dd>'+formula+'</dd>').join('')+'</dl></details>';
+  $('metric-comparison').innerHTML=header+
+    (before?'<p class="metric-context">同轮互换前供本轮审阅。全期指标对应完整推荐方案。</p>':'')+
+    (model.pending?'<p class="metric-context">正在读取同范围的对照指标。</p>':'')+table+denominators+rules;
 }
 
 function drawInsight(){
@@ -318,7 +365,9 @@ function drawInsight(){
   const changed=r?.trades?.length;
   const content={
     input:['输入快照',run?.files?.map(f=>esc(f.name)+' · '+esc(f.rows)+' 行 · '+esc(f.fingerprint.slice(0,8))).join('<br>') || '导入提单和每小时货源表。'],
-    round:['本轮范围',r?esc(r.warehouse)+' 子仓 · '+esc(r.hour)+(snapshot?'。该整点全仓现货 '+snapshot.supply.toFixed(2)+' 方，到期 '+snapshot.due+' 张。':'。'):'等待计算。'],
+    round:['本轮范围',r?esc(r.warehouse)+' 子仓 · '+esc(r.hour)+
+      ' · 期初 '+shortVolume(r.stock?.opening.reduce((a,b)=>a+b,0)||0)+' 方 · 新货好 '+
+      shortVolume(r.stock?.arrivals.reduce((a,b)=>a+b,0)||0)+' 方'+(snapshot?'。该整点全仓现货 '+snapshot.supply.toFixed(2)+' 方，到期 '+snapshot.due+' 张。':'。'):'等待计算。'],
     plan:['选仓结果',r?'束搜索每步最多保留 16 个状态。本仓本轮 '+r.after.full+' / '+r.after.bills.length+' 张满配，已配 '+volume(r.after.quantity,2)+' 方。':'等待计算。'],
     swap:['货批互换',changed?'同仓、同等级并等量交换。用前后对比追溯每笔货批与相应提单。':r?'该轮没有执行互换，保留推荐方案。':'等待计算。'],
     audit:['独立核验',r?Object.keys(r.hard_rules).map(esc).join(' · ')+'通过。可确认当前方案并导出逐批明细。':'等待独立核验。']
@@ -376,14 +425,16 @@ function render(){
     if(b.dataset.view==='before')b.hidden=!r?.before;
   }
   for(const b of document.querySelectorAll('[data-scene]')) b.setAttribute('aria-pressed',String(b.dataset.scene===model.kind));
-  const totals=p=>byGrade(p?.bills.flatMap(b=>b.lines));
-  const leftTotals=totals(plan),rightTotals=totals(other);
-  $('scene-key').innerHTML=grades.map((g,i)=>
-    '<span style="--cargo:'+g.color+'"><i></i>'+g.name+' <small>'+shortVolume(leftTotals[i])+
-    (other?' / '+shortVolume(rightTotals[i]):'')+' m³</small></span>').join('');
+  replayLedger=r?[{stock:r.stock,events:pickupEvents(plan.bills)}]:[];
+  if(other)replayLedger.push({stock:model.comparison.stock,events:pickupEvents(other.bills)});
+  $('scene-key').innerHTML=r?'<span class="stock-legend-title">当前现货'+(other?'（推荐 / 对照）':'')+'</span>'+
+    grades.map(g=>'<span style="--cargo:'+g.color+'"><i></i>'+g.name+' <small></small></span>').join(''):'';
+  drawReplayClock();
+  if($('metrics-dialog').open)drawMetrics();
   workspace.dataset.compare=String(model.view==='compare');
-  const visible=scopedBills().slice(0,8);
-  const chosen=scopedBills().find(b=>b.id===model.selected);
+  const bills=scopedBills();
+  const visible=bills.slice(0,8);
+  const chosen=bills.find(b=>b.id===model.selected);
   if(chosen&&!visible.some(b=>b.id===chosen.id))visible[7]=chosen;
   const align=p=>visible.map(ref=>p?.bills.find(b=>b.id===ref.id)||{...ref,allocated:0,shortfall:ref.cap,lines:[],absent:true});
   const swaps=r?.trades||[];
@@ -396,13 +447,13 @@ function render(){
     changesAfter.set(t.second,changesBefore.get(t.first));
   }
   yard.update({left:align(plan),right:other?align(other):[],compare:model.view==='compare',selected:model.selected,
-    kind:model.kind,hour:r?.hour,progress:replayProgress,
+    kind:model.kind,ledgers:replayLedger,progress:replayProgress,
     changesLeft:model.view==='before'?changesBefore:changesAfter,
     changesRight:model.method==='before'?changesBefore:null});
   const mode=$('scene-model').querySelector('canvas')?.dataset.mode;
   document.querySelector('.camera-group').hidden=mode==='2d';
   $('scene-mode').textContent=(mode==='2d'?'平面回放 · ':'')+(model.kind==='capacity'
-    ?'按提单计划方数显示 · 舱容示意':'子仓待交运区 · 布位与路径示意');
+    ?'按提货时刻累计配货 · 舱容示意':'货好入库 → 计划提货 · 搬运路线示意');
 }
 
 async function decide(version,reason=''){
@@ -436,6 +487,7 @@ async function decide(version,reason=''){
   }
 }
 
+$('open-metrics').addEventListener('click',()=>{drawMetrics();$('metrics-dialog').showModal();});
 $('open-import').addEventListener('click',()=>$('import-dialog').showModal());
 $('close-import').addEventListener('click',()=>$('import-dialog').close());
 $('import-form').addEventListener('submit',async event=>{
@@ -502,7 +554,8 @@ $('focus-toggle').addEventListener('click',event=>{
   button.setAttribute('aria-pressed',String(!!savedDocks));
   button.lastElementChild.textContent=savedDocks?'恢复面板':'专注场景';
 });
-if(matchMedia('(max-width: 910px)').matches){setDock('left',false);setDock('right',false);}
+setDock('right',false);
+if(matchMedia('(max-width: 910px)').matches)setDock('left',false);
 $('scene-model').addEventListener('yard-mode',render);
 $('search').addEventListener('input',event=>{model.query=event.target.value;drawTickets(currentPlan());});
 $('ticket-list').addEventListener('click',event=>{const el=event.target.closest('[data-bill]');if(el)selectBill(el.dataset.bill);});

@@ -22,10 +22,11 @@
       <div class="brand"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span><div><strong>航空货运配载工作台</strong><span id="mode-tag" class="tag">正在载入</span></div></div>
       <div class="work-actions">
         <label>子仓<select id="warehouse" aria-label="子仓" disabled><option>—</option></select></label>
-        <label>提货时段<select id="hour" aria-label="提货时段" disabled><option>—</option></select></label>
+        <label>回放时段<select id="hour" aria-label="回放时段" disabled><option>—</option></select></label>
       </div>
       <div class="mast-actions">
         <button id="solve" class="button primary" hidden>运行配载</button>
+        <button id="open-metrics" class="button" disabled>评估指标</button>
         <button id="open-import" class="button">＋ 导入 Excel</button>
         <button class="icon-button" data-close="top" aria-label="收起工作区" title="收起工作区">⌃</button>
       </div>
@@ -67,11 +68,20 @@
   </nav>
   <button class="focus-toggle" id="focus-toggle" aria-pressed="false" title="收起四周面板">⛶ <span>专注场景</span></button>
 
-  <aside class="dock review" id="right-dock" aria-label="方案详情">
+  <aside class="dock review" id="right-dock" aria-label="方案详情" hidden>
     <div class="pane-header"><h2>方案审阅</h2><span id="audit-badge" class="audit-pill">待核验</span><button class="icon-button" data-close="right" aria-label="收起审阅面板" title="收起审阅面板">›</button></div>
     <div class="review-scroll">
-      <div id="review-summary"></div><div id="metric-comparison"></div><div id="review-trades"></div>
+      <div id="review-summary"></div><div id="review-trades"></div>
       <details class="lines-panel" id="lines-panel"><summary>逐批配货 <span id="line-count"></span></summary><div id="line-list"></div></details>
+      <details class="trace-panel">
+        <summary>计算追溯</summary>
+        <nav class="steps" aria-label="计算追溯">
+          <button type="button" data-node="input" aria-pressed="false">输入</button><button type="button" data-node="round" aria-pressed="false">范围</button>
+          <button type="button" data-node="plan" aria-pressed="false">选仓</button><button type="button" data-node="swap" aria-pressed="false">互换</button>
+          <button type="button" data-node="audit" aria-pressed="false">核验</button>
+        </nav>
+        <div class="scene-insight" id="insight"></div>
+      </details>
     </div>
     <div class="decision-box">
       <div id="decision-state" class="decision-state"></div>
@@ -91,16 +101,15 @@
       <output id="play-time">—</output>
     </div><button class="icon-button" data-close="bottom" aria-label="收起回放" title="收起回放">⌄</button></div>
     <div class="bottom-body">
-      <div id="scene-key" class="scene-key" aria-label="本轮货类方量"></div>
-      <nav class="steps" aria-label="计算追溯">
-        <button type="button" data-node="input" aria-pressed="false">输入</button><button type="button" data-node="round" aria-pressed="false">范围</button>
-        <button type="button" data-node="plan" aria-pressed="false">选仓</button><button type="button" data-node="swap" aria-pressed="false">互换</button>
-        <button type="button" data-node="audit" aria-pressed="false">核验</button>
-      </nav>
-      <div class="scene-insight" id="insight"></div>
+      <div id="scene-key" class="scene-key" aria-label="当前库存方量"></div>
     </div>
   </section>
 </main>
+
+<dialog id="metrics-dialog" class="metrics-dialog" aria-labelledby="metrics-title">
+  <div class="drawer-head"><h2 id="metrics-title">评估指标</h2><form method="dialog"><button class="icon-button" aria-label="关闭指标">×</button></form></div>
+  <div id="metric-comparison"></div>
+</dialog>
 
 <dialog id="import-dialog" class="drawer">
   <form id="import-form">

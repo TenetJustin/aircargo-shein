@@ -20,7 +20,7 @@ async function runtime(){
         .map((name,i)=>i<2?name:new URL(name,runtimeRoot).href));
       python.unpackArchive(await (await response('engine.zip')).arrayBuffer(),'zip',{extractDir:'/app'});
       python.FS.mkdirTree(input); python.FS.mkdirTree(output);
-      python.runPython('import sys\nsys.path.insert(0,"/app")\nfrom browser_runner import solve, round_json, results_for');
+      python.runPython('import sys\nsys.path.insert(0,"/app")\nfrom browser_runner import solve, round_json, index_json, results_for');
       return python;
     })();
     engine.catch(()=>{engine=null;});
@@ -57,7 +57,7 @@ async function handle({id,type,run,entries,artifacts,scope,method='selected'}){
       python.globals.set('run_method',method);
       result={...JSON.parse(python.runPython('solve(run_method)')),artifacts:collect(python)};
       currentRun=run;
-    } else if(type==='round'){
+    } else if(type==='round'||type==='index'){
       if(currentRun!==run){
         await writeInputs(python,entries);
         const optional=output+'switches.csv';
@@ -66,9 +66,12 @@ async function handle({id,type,run,entries,artifacts,scope,method='selected'}){
         python.runPython('results_for.cache_clear()');
         currentRun=run;
       }
-      python.globals.set('round_hour',scope.hour);
-      python.globals.set('round_warehouse',scope.warehouse);
-      result=JSON.parse(python.runPython('round_json(round_hour,round_warehouse)'));
+      if(type==='index') result=JSON.parse(python.runPython('index_json()'));
+      else{
+        python.globals.set('round_hour',scope.hour);
+        python.globals.set('round_warehouse',scope.warehouse);
+        result=JSON.parse(python.runPython('round_json(round_hour,round_warehouse)'));
+      }
     }
     self.postMessage({id,result});
   } catch (e) {

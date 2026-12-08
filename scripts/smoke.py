@@ -61,6 +61,13 @@ def main():
     round_data = get(root + "/round?" + query)
     assert round_data["enabled"] == ["after", "before"], round_data["enabled"]
     assert round_data["trades"][0]["amount"] == 100000
+    assert round_data["stock"]["opening"] == [0, 0, 0, 0]
+    assert round_data["stock"]["arrivals"] == [240000, 40000, 50000, 60000]
+    assert all(line["ready"] <= line["pickup"] for bill in round_data["after"]["bills"] for line in bill["lines"])
+    later = urlencode({"hour": "2026-10-06 10:00", "warehouse": scope["warehouse"]})
+    stock_event = get(root + "/round?" + later)
+    assert stock_event["stock"]["arrivals"][3] == 50000
+    assert next(bill for bill in stock_event["after"]["bills"] if bill["grade"] == 3)["pickup"].endswith("10:30:00")
     assert {line["grade"] for bill in round_data["after"]["bills"] for line in bill["lines"]} == {0,1,2,3}
     comparison = {}
     for method in ("fcfs", "original09", "portfolio16"):
@@ -77,7 +84,7 @@ def main():
     assert len(next(csv.reader(io.StringIO(exported)))) == 6
     decision = get(root + "/export?" + query + "&kind=json")
     assert decision["decision"]["version"] == "before"
-    print("Verified synthetic upload, solver SHA, alternatives, review and export")
+    print("Verified synthetic upload, solver SHA, inventory events, alternatives, review and export")
 
 
 if __name__ == "__main__":

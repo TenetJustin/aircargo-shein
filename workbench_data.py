@@ -1,6 +1,8 @@
 """Shared workbook ingestion and round views for server and browser runtimes."""
+from bisect import bisect_left
 from collections import Counter, defaultdict
 import csv
+from datetime import datetime, timedelta
 from decimal import Decimal
 from hashlib import sha256
 from io import BytesIO
@@ -104,21 +106,29 @@ class Results:
                     grade=get_grade(r[12]), billing=str(r[9]), corrected=start>due)
         finally:
             wb.close()
+        self.arrivals = defaultdict(Counter)
         wb = load_workbook(stock_file, read_only=True, data_only=True)
         try:
             ws = wb['每小时体积_宽表']
             rows = ws.values
-            hours = [str(h)[:16] + ':00' for h in next(rows)[5:]]
+            hours = []
+            for label in next(rows)[5:]:
+                produced = str(label)[:16]
+                ready = datetime.fromisoformat(produced) + timedelta(hours=1)
+                hours.append((produced + ':00', ready.isoformat(sep=' ', timespec='minutes')))
             used = {(r[1], r[2], r[3]) for r in chain.from_iterable(chain(self.rows.values(), self.before.values()))}
             for r in rows:
                 if r[0] is None:
                     continue
                 source = dict(port=str(r[1]), grade=get_grade(r[3]))
                 channel, warehouse = str(r[0]), str(r[2])
-                for hour, quantity in zip(hours, r[5:]):
-                    key = channel, warehouse, hour
-                    if quantity and key in used:
-                        self.lots[key] = source
+                for (produced, ready), quantity in zip(hours, r[5:]):
+                    if not quantity:
+                        continue
+                    self.arrivals[ready, warehouse][source['grade']] += round(quantity * 10_000)
+                    key = channel, warehouse, produced
+                    if key in used:
+                        self.lots[key] = dict(source, ready=ready + ':00')
         finally:
             wb.close()
         self.snapshots = {}
@@ -128,11 +138,31 @@ class Results:
                 for r in csv.DictReader(handle):
                     self.snapshots[at_hour(r['决策时刻'])] = dict(
                         supply=float(r['现货方量']), due=int(r['本轮到期提单数']), examined=len(json.loads(r['候选评分'])))
-        self.options = [dict(hour=h, warehouse=w, count=len({r[0] for r in rows}),
-                             swaps=len(self.trades.get((h,w), ()))) for (h,w),rows in sorted(self.rows.items())]
+        self.options = []
+        self.inventory = {}
+        balances = defaultdict(Counter)
+        for hour, warehouse in sorted(self.rows.keys() | self.arrivals.keys()):
+            rows = self.rows.get((hour, warehouse), ())
+            arrivals = self.arrivals.get((hour, warehouse), {})
+            balance = balances[warehouse]
+            balance.update(arrivals)
+            for _, channel, _, produced, _, amount in rows:
+                balance[self.lots[channel, warehouse, produced]['grade']] -= amount
+            hours, closing = self.inventory.setdefault(warehouse, ([], []))
+            hours.append(hour)
+            closing.append(tuple(balance[grade] for grade in range(len(GRADES))))
+            self.options.append(dict(hour=hour, warehouse=warehouse, count=len({r[0] for r in rows}),
+                                     arrivals=sum(arrivals.values()), swaps=len(self.trades.get((hour, warehouse), ()))))
         preferred = ('2026-10-07 00:00','475')
         self.default = (dict(hour=preferred[0],warehouse=preferred[1]) if preferred in self.trades
                         else next((r for r in self.options if r['swaps']), next(iter(self.options), {})))
+
+    def stock_at(self, hour, warehouse):
+        hours, closing = self.inventory.get(warehouse, ((), ()))
+        previous = bisect_left(hours, hour)
+        amounts = self.arrivals.get((hour, warehouse), {})
+        return dict(opening=closing[previous-1] if previous else (0,)*len(GRADES),
+                    arrivals=[amounts.get(grade, 0) for grade in range(len(GRADES))])
 
 
 def get_grade(value):
@@ -189,5 +219,5 @@ def round_view(data, key):
     return dict(hour=hour,warehouse=warehouse,
                 after=summarize(final,data,affected), before=summarize(baseline,data,affected) if verified else None,
                 trades=trades, saving=sum(row['estimated_saving'] for row in trades),
-                snapshot=data.snapshots.get(hour), hard_rules=data.hard_rules,
+                stock=data.stock_at(hour, warehouse), snapshot=data.snapshots.get(hour), hard_rules=data.hard_rules,
                 enabled=['after','before'] if verified else ['after'] if final else [])

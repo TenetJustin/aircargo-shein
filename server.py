@@ -212,8 +212,9 @@ def compare_round(run_id: str, method: str, hour: str, warehouse: str):
                 raise HTTPException(500, '对照算法未通过计算或独立核验') from e
         checksum = read_json(marker)['allocation_sha256']
     data = load_results(inputs, output, checksum)
+    detail = round_view(data, (hour, warehouse))
     return dict(method=method, metrics=read_json(output / 'evaluation_metrics.json'),
-                options=data.options, plan=round_view(data, (hour, warehouse))['after'])
+                options=data.options, plan=detail['after'], stock=detail['stock'])
 
 
 class Choice(BaseModel):

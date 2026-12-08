@@ -22,7 +22,7 @@ def results_for(inputs, output):
 def result_payload(inputs, output):
     result = results_for(inputs, output)
     audit = read_json(output / "verification.json")
-    return dict(metrics=read_json(output / "evaluation_metrics.json"), hash=audit["allocation_sha256"],
+    return dict(timelineVersion=2, metrics=read_json(output / "evaluation_metrics.json"), hash=audit["allocation_sha256"],
                 options=result.options, default=result.default,
                 warehouses=sorted({r["warehouse"] for r in result.options}))
 
@@ -44,6 +44,10 @@ def solve(method='selected'):
             runpy.run_path(filename, run_name="__main__")
     finally:
         sys.argv = original
+    return json.dumps(result_payload(INPUT, OUTPUT), ensure_ascii=False)
+
+
+def index_json():
     return json.dumps(result_payload(INPUT, OUTPUT), ensure_ascii=False)
 
 
